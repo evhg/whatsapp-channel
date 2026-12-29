@@ -270,8 +270,17 @@ file replies, read receipts, static access mode). Left as they are, on purpose:
 - The description of the `set_presence` tool that Claude reads still says typing
   shows by itself. With `WHATSAPP_AUTO_TYPING=0` that sentence is wrong. Changing
   it means editing more of `server.ts`; it does no harm, because the tool works.
+- With the quote guard on, a double quote in any attribute is replaced, including
+  the file paths Claude is given. A state folder (`WHATSAPP_STATE_DIR`) whose path
+  contains a double quote would therefore reach Claude with the wrong path. Do
+  not put one there.
 - The recording indicator with `WHATSAPP_AUTO_TYPING=0` has no automatic test
   (the rig would need a real voice-note file). The reviewer checked it by hand.
+
+A second, narrower review of the fixes said "ship". It found one more test gap
+(closed) and two sentences in `USAGE.md` that said less than the code does
+(corrected). Each test added after the reviews was checked by breaking the line it
+guards and seeing the test fail.
 
 ### Test rig
 

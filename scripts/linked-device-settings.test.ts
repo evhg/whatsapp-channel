@@ -139,6 +139,17 @@ for (const echo of ["append", "early", "late"]) {
         expect(server.deliveredIds()).not.toContain(call.id);
       for (const params of server.delivered())
         expect(params.meta.from_owner).toBeUndefined();
+      // As the real library reports a send back, the server knows it for its
+      // own before anything else looks at it: it is not logged as something
+      // the owner typed. (The two artificial timings reach that log first.)
+      if (echo === "append") {
+        const sentIds = sent.map((call) => call.id);
+        const typedByOwner = server
+          .loggedLines()
+          .filter((line) => line.by === "owner")
+          .map((line) => line.id);
+        for (const id of typedByOwner) expect(sentIds).not.toContain(id);
+      }
     } finally {
       rmSync(attachments, { recursive: true, force: true });
     }
