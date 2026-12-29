@@ -98,8 +98,8 @@ Each item needs tests and must leave `bun test` passing.
    - One setting switches off every automatic "typing…" for incoming messages,
      including the single one sent at pickup. The `set_presence` tool keeps working.
    - With both settings off, behaviour is identical to the original.
-2. **Timing log.** Record seconds from a message arriving to the reply leaving, per
-   chat, so speed work is measured. `messages.jsonl` already has both timestamps.
+2. **Timing log.** Built on 29 December 2026 (section 11). Record seconds from a
+   message arriving to the reply leaving, per chat, so speed work is measured.
 3. **Instant acknowledgement on trigger words only.** The existing `ackReaction`
    setting reacts to every delivered message. Add a way to limit it to messages
    matching chosen words.
@@ -282,6 +282,29 @@ A second, narrower review of the fixes said "ship". It found one more test gap
 (corrected). Each test added after the reviews was checked by breaking the line it
 guards and seeing the test fail.
 
+### Item 2: reply times (`WHATSAPP_TIMING_LOG=1`, off by default)
+
+One line per reply in `~/.whatsapp-channel/timing.jsonl`, ids and numbers only. The
+`status` tool sums up the last 24 hours per chat. `USAGE.md`, "Reply times", lists
+the fields. Code: `lib/timing-log.ts`; `server.ts` gained about 25 lines.
+
+Decisions, each of which the owner can reverse:
+
+1. **The wait is split in three,** because the speed question is where the time
+   goes: handing the message to Claude (`to_claude_s`, the plugin), Claude's own time
+   (`thinking_s`), and sending (`send_s`). `messages.jsonl` could not give this: its
+   time stamps are WhatsApp's, in whole seconds, and it has no "handed to Claude".
+2. **Only the `reply` tool counts as an answer.** Not a reaction, not a poll.
+3. **A reply settles everything waiting in the chat,** counted from the oldest
+   message, unless it quotes one waiting message: then that one alone.
+4. **Forgotten after an hour.** A message still unanswered then is dropped from
+   the timing, so one late answer does not bury the real numbers.
+5. **Kept 30 days.**
+
+Use it to settle section 9, question 1, with numbers. Fast mode speeds up writing
+the answer, and a group reply is a line or two, so most of the wait is likely to be
+`thinking_s`: try a smaller model or a lower effort in the test group and compare.
+
 ### Test rig
 
 `scripts/fake-wa-test-helpers.ts` starts the real `server.ts` with the WhatsApp
@@ -293,7 +316,9 @@ no account. Items 2 to 6 can be tested the same way.
   anything was changed.
 - `scripts/linked-device-settings.test.ts`: the two settings.
 - `scripts/linked-device-acceptance.test.ts`: written from the specification by a
-  second model (Gemini Neon) before it could see the code.
+  second model (Gemini Neon) before it could see the code. The same for
+  `scripts/linked-device-timing-acceptance.test.ts`.
+- `scripts/linked-device-timing.test.ts`: the timing log.
 
 ### Version numbers
 
