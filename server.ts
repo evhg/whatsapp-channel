@@ -340,9 +340,10 @@ const SESSION = sessionName(SESSION_FROM_ENVIRONMENT);
 // contactKey: one direct chat can be written several ways (a device number,
 // @c.us, an @lid id), and a route has to hold for all of them, as the
 // allowlist does.
-const routes = new RouteTable(join(STATE_DIR, "routes.json"), (chatId) =>
-  contactKey(chatId),
-);
+const routes = new RouteTable(join(STATE_DIR, "routes.json"), (chatId) => {
+  freshLidMap(chatId);
+  return contactKey(chatId);
+});
 /** The session a tool call runs for; this process's own outside of one. */
 const actingSession = () => callerSession.getStore() ?? SESSION;
 // Default off: WHATSAPP_TIMING_LOG=1 records how long each reply took
@@ -1546,6 +1547,23 @@ let lidMap: Record<string, string> = {};
 try {
   lidMap = JSON.parse(readFileSync(LID_MAP_FILE, "utf8"));
 } catch {}
+
+// For routing only (lib/session-routes.ts). The primary is the one writer
+// of lid-map.json and holds it in memory; a secondary read it once, at
+// start, so a mapping the primary learned since is unknown to it, and a
+// routed direct chat arriving under its @lid id would match no route there
+// and reach no session. Reads the file again when it changed.
+let lidMapStamp = "";
+function freshLidMap(jid: string): void {
+  if (isPrimary || !isLidUser(jid)) return;
+  try {
+    const st = statSync(LID_MAP_FILE);
+    const stamp = `${st.mtimeMs}:${st.size}:${st.ino}`;
+    if (stamp === lidMapStamp) return;
+    lidMap = JSON.parse(readFileSync(LID_MAP_FILE, "utf8"));
+    lidMapStamp = stamp;
+  } catch {}
+}
 
 function saveLidMap(): void {
   const tmp = LID_MAP_FILE + ".tmp";
@@ -3325,8 +3343,9 @@ const mcp = new Server(
 // from_owner carries authority once owner messages are on, so from here no
 // meta value of any channel notification can forge it (lib/owner-messages.ts).
 if (OWNER_MESSAGES) sealChannelNotifications(mcp);
-// Claude hears only the chats routed to this session. The secondaries get
-// every notification and do the same for themselves.
+// Claude hears only the chats routed to this session. The primary sends a
+// secondary the chats of its name only (broadcastToSecondaries), and each
+// secondary checks again for itself.
 routeChannelNotifications(mcp, (chatId) => routes.allows(SESSION, chatId));
 
 /** The single chat a permission request is delivered to, and therefore the
@@ -4186,6 +4205,7 @@ const handleToolCall = async (
           });
         };
         try {
+          if (timed) replyTimer?.sendingStarted(timed);
           const quotedMsg = reply_to
             ? messageProtoStore.get(reply_to)
             : undefined;
@@ -4507,6 +4527,7 @@ const handleToolCall = async (
         if (!sock || sock instanceof CloudApiSocket)
           throw new Error("WhatsApp not connected");
         const stored = messageKeyStore.get(messageId);
+        if (stored) assertOwnChat(stored.remoteJid ?? chatId);
         let logText = "";
         if (!stored)
           try {

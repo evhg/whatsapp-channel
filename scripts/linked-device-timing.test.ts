@@ -206,3 +206,39 @@ test('timing on: "/new" is not a message that waits for an answer', async () => 
   await s.tool("reply", { chat_id: GROUP, text: "fresh start" });
   expect(timingLines(s)).toEqual([]);
 });
+
+// Found in the second review. The library can hand a send back as a message
+// of the account's own before the server has recorded the send as its own;
+// that echo is not a hand reply and must not wipe the reply's own line.
+for (const echo of ["early", "late"])
+  test(`timing on: a reply's own echo (${echo}) does not count as a hand reply`, async () => {
+    server = await startFakeWaServer(access(), {
+      env: { WHATSAPP_TIMING_LOG: "1", FAKE_WA_ECHO: echo },
+    });
+    const s = server;
+    s.upsert([textMessage({ id: "IN-1", text: "ping" })]);
+    await s.until(() => s.deliveredIds().includes("IN-1"));
+    await s.tool("reply", { chat_id: GROUP, text: "pong" });
+    expect(timingLines(s).map((line) => line.message_id)).toEqual(["IN-1"]);
+  });
+
+test("timing on: a reply that is refused before it sends does not hold the chat", async () => {
+  server = await startFakeWaServer(access(), ON);
+  const s = server;
+  const refused = await s.tool("reply", {
+    chat_id: GROUP,
+    text: "with a file that is not there",
+    files: ["/nonexistent/fixture-file.txt"],
+  });
+  expect(refused.isError).toBe(true);
+  s.upsert([textMessage({ id: "IN-1", text: "anyone there?" })]);
+  await s.until(() => s.deliveredIds().includes("IN-1"));
+  await s.settle([
+    textMessage({ id: "OWN-1", fromMe: true, text: "I am here" }),
+  ]);
+  await s.tool("reply", { chat_id: GROUP, text: "and so am I" });
+  const lines = timingLines(s);
+  expect(lines).toHaveLength(1);
+  expect(lines[0].messages).toBe(1);
+  expect(lines[0].message_id).not.toBe("IN-1");
+});

@@ -259,6 +259,35 @@ test("routing: a direct chat is one chat however its id is written", async () =>
   expect(p.sends()).toHaveLength(1);
 });
 
+// Found in the second review: a secondary read lid-map.json once, at start.
+test("routing: a direct chat whose @lid id the primary learns later still reaches its session", async () => {
+  primary = await startFakeWaServer(
+    { ...access(), allowFrom: [MEMBER] },
+    { files: routesFile({ [MEMBER]: "kitchen" }) },
+  );
+  secondary = await startFakeWaServer(
+    {},
+    { secondaryOf: primary.dir, env: { WHATSAPP_SESSION: "kitchen" } },
+  );
+  const p = primary;
+  const s = secondary;
+  const LID = "777000111@lid";
+  p.emit("lid-mapping.update", { lid: LID, pn: MEMBER });
+  p.upsert([
+    textMessage({ id: "LID-1", chat: LID, text: "hello under the other id" }),
+    textMessage({ id: "U-1", chat: OTHER_GROUP, text: "for the rest" }),
+  ]);
+  await s.until(() => s.deliveredIds().includes("LID-1"));
+  await p.until(() => p.deliveredIds().includes("U-1"));
+  expect(p.deliveredIds()).toEqual(["U-1"]);
+  expect(
+    (await s.tool("reply", { chat_id: LID, text: "hi" })).isError,
+  ).toBeFalsy();
+  const refused = await p.tool("reply", { chat_id: LID, text: "x" });
+  expect(refused.isError).toBe(true);
+  expect(textOf(refused)).toContain('belongs to the session "kitchen"');
+});
+
 test("routing: a message id does not open another session's chat", async () => {
   const { primary: p, secondary: s } = await kitchenPair();
   await oneInEach(p, s);
@@ -283,6 +312,7 @@ test("routing: a message id does not open another session's chat", async () => {
       reply_to: "K-1",
     }),
     await p.tool("group_roster", { chat_id: GROUP }),
+    await p.tool("mark_read", { chat_id: OTHER_GROUP, message_id: "K-1" }),
     // And the other way round.
     await s.tool("download_attachment", { file_id: "U-1" }),
     await s.tool("reply", { chat_id: GROUP, text: "quoting", reply_to: "U-1" }),

@@ -153,9 +153,12 @@ export function routeOf(
   const exact = routes.byChat.get(chatId);
   if (exact !== undefined) return exact;
   if (normalize !== asWritten) {
+    // An id the normaliser makes nothing of (no "@", say) comes back empty.
+    // Two of those are not the same chat.
     const wanted = normalize(chatId);
-    for (const [chat, name] of routes.byChat)
-      if (normalize(chat) === wanted) return name;
+    if (wanted !== "")
+      for (const [chat, name] of routes.byChat)
+        if (normalize(chat) === wanted) return name;
   }
   return routes.rest;
 }

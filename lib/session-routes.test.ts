@@ -347,6 +347,20 @@ describe("RouteTable", () => {
     expect(table.allows("kitchen", "15550002222:0@s.whatsapp.net")).toBe(false);
   });
 
+  test("ids the normaliser makes nothing of are not one chat", () => {
+    // As Baileys does for an id without "@": the empty string.
+    const normalize = (chatId: string) => (chatId.includes("@") ? chatId : "");
+    routes({ "15550001111": "kitchen" });
+    const t = new RouteTable(file, normalize);
+    expect(t.allows("kitchen", "15550001111")).toBe(true);
+    for (const other of ["15550002222", "", "unrelated", "system"]) {
+      expect([other, t.allows("kitchen", other)]).toEqual([other, false]);
+      expect([other, t.allows("", other)]).toEqual([other, true]);
+    }
+    routes({ "15550001111": "kitchen", "*": "home" });
+    expect(t.allows("home", "")).toBe(true);
+  });
+
   test("a normaliser that throws on a chat id compares it as written", () => {
     routes({ [GROUP]: "kitchen" });
     const t = new RouteTable(file, (chatId) => {

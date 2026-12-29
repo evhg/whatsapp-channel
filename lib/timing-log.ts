@@ -87,6 +87,8 @@ export interface ReplyInProgress {
   lastSentAt?: number;
   parts: number;
   session?: string;
+  /** Set by sendingStarted: counted in ReplyTimer's `replying`. */
+  sending?: boolean;
   finished: boolean;
 }
 
@@ -99,7 +101,8 @@ export class ReplyTimer {
     { at: number; phoneLagS?: number }
   >();
   private readonly waiting = new Map<string, Waiting>();
-  /** chat -> how many replies to it are going out right now. */
+  /** chat -> how many replies to it are going out right now: between
+   *  sendingStarted and replyFinished. */
   private readonly replying = new Map<string, number>();
 
   constructor(
@@ -162,7 +165,6 @@ export class ReplyTimer {
     session?: string,
   ): ReplyInProgress {
     const startedAt = this.now();
-    this.replying.set(chatId, (this.replying.get(chatId) ?? 0) + 1);
     for (const [id, w] of this.waiting)
       if (startedAt - w.deliveredAt > FORGET_AFTER_MS) this.waiting.delete(id);
     const quoted = replyTo ? this.waiting.get(replyTo) : undefined;
@@ -182,6 +184,16 @@ export class ReplyTimer {
     };
   }
 
+  /** The reply is about to send. Call it only where replyFinished is sure
+   *  to follow (inside the `try` whose `finally` calls it): a reply that is
+   *  refused before that point never finishes, and would otherwise leave
+   *  its chat counted as "being replied to" for good. */
+  sendingStarted(reply: ReplyInProgress) {
+    if (reply.sending || reply.finished) return;
+    reply.sending = true;
+    this.replying.set(reply.chatId, (this.replying.get(reply.chatId) ?? 0) + 1);
+  }
+
   /** One WhatsApp message of the reply went out. */
   partSent(reply: ReplyInProgress) {
     const at = this.now();
@@ -196,9 +208,11 @@ export class ReplyTimer {
   replyFinished(reply: ReplyInProgress): TimingLine | undefined {
     if (reply.finished) return undefined;
     reply.finished = true;
-    const others = (this.replying.get(reply.chatId) ?? 1) - 1;
-    if (others > 0) this.replying.set(reply.chatId, others);
-    else this.replying.delete(reply.chatId);
+    if (reply.sending) {
+      const others = (this.replying.get(reply.chatId) ?? 1) - 1;
+      if (others > 0) this.replying.set(reply.chatId, others);
+      else this.replying.delete(reply.chatId);
+    }
     if (reply.firstSentAt === undefined || reply.lastSentAt === undefined)
       return undefined;
     const settled = reply.ids

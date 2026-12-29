@@ -361,11 +361,11 @@ A name is letters, digits, `-` and `_`, at most 32. Do not put `WHATSAPP_SESSION
 
 The key is the `chat_id` Claude sees for the chat. The optional `"*"` entry is the session for every chat that is not listed. The file is read again whenever it changes: no restart. Nothing but `"routes"` may stand at the top of the file.
 
-WhatsApp writes one direct chat in several ways (the phone number, the number with a device number, an `@lid` id). A route for one of them holds for all of them, the same way the allowlist does.
+Write the whole `chat_id`, with the part after the `@`: a bare phone number matches no chat. WhatsApp writes one direct chat in several ways (`15550001111@s.whatsapp.net`, the same with a device number, or an `@lid` id). A route for one of them holds for all of them, the same way the allowlist does.
 
 **The rule.** A session may hear a chat and act in it only if the chat is routed to that session's name. A chat that is not listed, with no `"*"` entry, belongs to the sessions that have no name. So:
 
-- A named session deals only with its own chats. It gets no messages from any other chat, does not see them in `unreplied`, `catch_up`, `wait_for_messages`, `list_groups` or `status`, and its `reply`, `react`, `download_attachment` and other tools refuse to act there. A message id from another session's chat is refused too, whatever chat it is passed with.
+- A named session deals only with its own chats. It gets no messages from any other chat, does not see them in `unreplied`, `catch_up`, `wait_for_messages`, `list_groups` or the group and reply-time lines of `status`, and its `reply`, `react`, `download_attachment` and other tools refuse to act there. A message id from another session's chat is refused too, whatever chat it is passed with.
 - A session without a name deals only with unrouted chats, and is refused in a routed one the same way.
 - With no `routes.json` and no named session, nothing changes: every session hears everything.
 
@@ -376,9 +376,9 @@ Things to know:
 - **Two sessions with the same name** both hear that name's chats and can both answer. `status` warns about it.
 - **Scheduled tasks** (`## Cron Jobs` in a group's `config.md`) run in the session their group belongs to, once: with two sessions of that name, in one of them. If no session of that name is running at that minute, the task does not run and is not made up later. Without routing they run in the primary's session, as before.
 - **`/new`** goes to the session the chat belongs to, the same way.
-- **The server's own notices** ("connected", a pairing code) are about no chat and reach the primary's session whatever its name.
+- **The server's own notices** ("connected", a pairing code, a change of role) are about no chat and reach the session they are sent to whatever its name.
 - **A session on a version without routing** attaches without a name, so it gets the unrouted chats only.
-- **Still shared by every session:** the pending pairing codes in `status`, the count of chats with messages too old to list in `catch_up`, and the open-task list (`tasks.md`).
+- **Still shared by every session:** the list of routes, the number of allowed contacts and the pending pairing codes in `status`, the count of chats with messages too old to list in `catch_up`, and the open-task list (`tasks.md`).
 - **What the server sends by itself** is not a session's and is not restricted: permission prompts, the automatic ack reaction, read receipts, "typing…". Those still happen for a chat whose session is not running.
 - **Not a security wall.** Every session on the machine runs as the same user and can read the same files. Routing keeps sessions from answering in each other's chats; it does not hide one chat's log from a session that goes looking in the files.
 

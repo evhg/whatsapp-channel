@@ -362,8 +362,8 @@ the answer, and a group reply is a line or two, so most of the wait is likely to
 A session is named by `WHATSAPP_SESSION` in its own environment.
 `~/.whatsapp-channel/routes.json` says which session each chat belongs to.
 `USAGE.md`, "One chat, one session", is the user's description. Code:
-`lib/session-routes.ts`; `server.ts` gained about 70 lines and `scripts/ipc.ts`
-one optional field.
+`lib/session-routes.ts`; `server.ts` gained about 200 lines for items 2 and 4
+together, and `scripts/ipc.ts` one optional field.
 
 Decisions, each of which the owner can reverse:
 
@@ -425,7 +425,9 @@ sessions by how much they may do, and keep each group's own rules in that group'
 ### Review of items 2 and 4
 
 The same second model reviewed both. Its first verdict was "do not ship": the
-routing rule could be got around. All of these are fixed, each with a test:
+routing rule could be got around. All of these are fixed, each with a test
+(for the timing of reactions and poll votes the test is the one for `/new`: the
+three went in by the same door, which is gone):
 
 - The server's own notices were dropped for a named session (decision 10).
 - A direct chat written another way slipped past its route (decision 8).
@@ -441,6 +443,23 @@ routing rule could be got around. All of these are fixed, each with a test:
   time stamp did not change.
 - Timing: `/new`, reactions and poll votes counted as waiting messages; a hand
   reply did not clear the wait; a clock stepping back could give a negative time.
+
+Its second review, of those fixes, again said "do not ship", for three defects
+in the fixes themselves. They are fixed and each fix was checked by breaking it
+and seeing its test fail. There was no third review (two rounds is the limit),
+so these last changes were checked by the author only:
+
+- A secondary read `lid-map.json` once, at start. A routed direct chat that
+  arrived under an `@lid` id the primary learned later reached no session. A
+  secondary now reads the file again when it changed (`freshLidMap`, for
+  routing only; the allowlist check is untouched).
+- A `reply` refused before it sent anything (a file that is not there, say)
+  left its chat counted as "being replied to" for good, so later hand replies
+  were ignored by the timing. The count now starts where the send starts.
+- A route key without an `@` (a bare phone number) matched every other id
+  without one, the empty id included. Such ids now match only themselves.
+- `mark_read` also checks the message's own chat (hardening; no way through was
+  shown).
 
 ### Test rig
 
