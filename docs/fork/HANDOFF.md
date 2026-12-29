@@ -295,6 +295,10 @@ Decisions, each of which the owner can reverse:
    (`thinking_s`), and sending (`send_s`). `messages.jsonl` could not give this: its
    time stamps are WhatsApp's, in whole seconds, and it has no "handed to Claude".
 2. **Only the `reply` tool counts as an answer.** Not a reaction, not a poll.
+   And only a message waits: a reaction, a poll vote, `/new` and a scheduled
+   task are not timed. A chat the account holder answered by hand has nothing
+   waiting (unless a reply to it is going out at that moment: the reply's own
+   echo can look like a hand reply).
 3. **A reply settles everything waiting in the chat,** counted from the oldest
    message, unless it quotes one waiting message: then that one alone.
 4. **Forgotten after an hour.** A message still unanswered then is dropped from

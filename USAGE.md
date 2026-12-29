@@ -203,6 +203,8 @@ A line holds ids and numbers only, never message text:
 | `chat_id`, `message_id`, `ts` | The chat, the message the wait is counted from, and when the line was written.                                                                    |
 
 - Only the `reply` tool counts as an answer. A reaction or a poll does not.
+- Only a message counts as waiting. A reaction, a poll vote, `/new` and a scheduled task are not timed.
+- When you answer a chat yourself on the phone, nothing in that chat is waiting for the assistant any more and no line is written.
 - A reply that quotes a waiting message (`reply_to`) settles that message alone; a reply without one settles everything waiting in the chat.
 - Only messages handed to Claude live are timed: not what arrived while the server was offline, and not group talk that did not address Claude.
 - A message still unanswered an hour after Claude got it is dropped from the timing, so one very late answer does not bury the real numbers.

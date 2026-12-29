@@ -140,7 +140,6 @@ import {
 import { autoTypingEnabled, autoTypingNote } from "./lib/auto-typing";
 import {
   createReplyTimer,
-  timeChannelNotifications,
   timingLogNote,
   timingStatusLines,
 } from "./lib/timing-log";
@@ -3227,8 +3226,6 @@ const mcp = new Server(
 // from_owner carries authority once owner messages are on, so from here no
 // meta value of any channel notification can forge it (lib/owner-messages.ts).
 if (OWNER_MESSAGES) sealChannelNotifications(mcp);
-// A message counts as handed to Claude when its notification goes out.
-if (replyTimer) timeChannelNotifications(mcp, replyTimer);
 
 /** The single chat a permission request is delivered to, and therefore the
  *  only chat that can answer it. access.owner is stamped once (see ownerStamp)
@@ -5229,6 +5226,7 @@ async function logOwnerHandReply(msg: WAMessage): Promise<void> {
   // on: resolveGroupName can take up to 10s, and a group message landing in
   // that window was flipped to replied by a hand reply that never saw it.
   markReplied(chatId);
+  replyTimer?.answeredByHand(chatId);
   const groupName = isGroup ? await resolveGroupName(chatId) : undefined;
 
   persistMessage({
@@ -5310,6 +5308,7 @@ async function handleOwnerTyped(
             );
           });
         broadcastToSecondaries("notifications/claude/channel", params);
+        replyTimer?.handedToClaude(chatId, msg.key.id);
       },
     },
   );
@@ -6018,6 +6017,7 @@ async function handleMessage(msg: WAMessage, backlog = false): Promise<void> {
       logDiag(`${LOG_PREFIX}: failed to deliver inbound to Claude: ${err}\n`);
     });
   broadcastToSecondaries("notifications/claude/channel", notifyParams);
+  replyTimer?.handedToClaude(remoteJid, messageId);
   // Handed to the agent: "typing…" stays up (started before media handling)
   // until it replies here (the reply tool stops it) or
   // WHATSAPP_TYPING_MAX_MINUTES runs out.

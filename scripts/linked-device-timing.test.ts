@@ -170,3 +170,39 @@ test("timing on: status sums up the last 24 hours per chat", async () => {
     new RegExp(`  ${GROUP}: 2 replies, usual wait \\d+\\.\\d s, slowest `),
   );
 });
+
+// Found in review: a message the account holder answered on the phone is
+// not waiting for Claude, and must not turn up later as a very slow reply.
+test("timing on: a chat the account holder answered by hand has nothing waiting", async () => {
+  server = await startFakeWaServer(access(), ON);
+  const s = server;
+  s.upsert([textMessage({ id: "IN-1", text: "anyone there?" })]);
+  await s.until(() => s.deliveredIds().includes("IN-1"));
+  // The account holder's own answer, typed on the phone; the marker behind
+  // it shows the server has finished with it.
+  await s.settle([
+    textMessage({ id: "OWN-1", fromMe: true, text: "I am here" }),
+  ]);
+  await s.tool("reply", { chat_id: GROUP, text: "and so am I" });
+
+  // One line, for the marker alone: IN-1 was answered by hand.
+  const lines = timingLines(s);
+  expect(lines).toHaveLength(1);
+  expect(lines[0].messages).toBe(1);
+  expect(lines[0].message_id).not.toBe("IN-1");
+});
+
+test('timing on: "/new" is not a message that waits for an answer', async () => {
+  server = await startFakeWaServer(access(), ON);
+  const s = server;
+  s.upsert([textMessage({ id: "NEW-1", text: "/new" })]);
+  await s.until(
+    () =>
+      s
+        .delivered()
+        .some((params) => String(params.content).includes("requested /new")),
+    '"/new" to reach Claude',
+  );
+  await s.tool("reply", { chat_id: GROUP, text: "fresh start" });
+  expect(timingLines(s)).toEqual([]);
+});
