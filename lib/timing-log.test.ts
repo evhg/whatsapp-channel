@@ -298,6 +298,8 @@ describe("what does not wait for Claude", () => {
     const { t, lines, arrive } = timer();
     arrive("M-1");
     const reply = t.replyStarted(CHAT);
+    t.sendingStarted(reply);
+    t.sendingStarted(reply); // twice counts once
     t.answeredByHand(CHAT);
     t.partSent(reply);
     t.replyFinished(reply);
@@ -305,7 +307,30 @@ describe("what does not wait for Claude", () => {
     // Once the reply is over a hand reply counts again, also after a reply
     // that sent nothing.
     arrive("M-2");
-    t.replyFinished(t.replyStarted(CHAT));
+    const empty = t.replyStarted(CHAT);
+    t.sendingStarted(empty);
+    t.replyFinished(empty);
+    t.answeredByHand(CHAT);
+    expect(t.replyStarted(CHAT).ids).toEqual([]);
+  });
+
+  test("a reply refused before it sends does not hold its chat for good", () => {
+    const { t, arrive } = timer();
+    // reply was called and threw before sending: never started, never finished.
+    t.replyStarted(CHAT);
+    arrive("M-1");
+    t.answeredByHand(CHAT);
+    expect(t.replyStarted(CHAT).ids).toEqual([]);
+    // Two replies at once: the chat is held until the last one is over.
+    arrive("M-2");
+    const a = t.replyStarted(CHAT);
+    const b = t.replyStarted(CHAT);
+    t.sendingStarted(a);
+    t.sendingStarted(b);
+    t.replyFinished(a);
+    t.answeredByHand(CHAT);
+    expect(t.replyStarted(CHAT).ids).toEqual(["M-2"]);
+    t.replyFinished(b);
     t.answeredByHand(CHAT);
     expect(t.replyStarted(CHAT).ids).toEqual([]);
   });

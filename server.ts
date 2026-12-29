@@ -4080,6 +4080,7 @@ const handleToolCall = async (
           });
         };
         try {
+          if (timed) replyTimer?.sendingStarted(timed);
           const quotedMsg = reply_to
             ? messageProtoStore.get(reply_to)
             : undefined;
