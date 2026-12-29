@@ -7,10 +7,14 @@
 
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { connect } from "node:net";
+import { join, resolve } from "node:path";
+import { ipcSocketPath } from "./ipc";
 import {
   GROUP,
+  MEMBER,
   OTHER_GROUP,
+  pause,
   startFakeWaServer,
   textMessage,
   type FakeWaServer,
@@ -31,8 +35,12 @@ const routesFile = (routes: Record<string, string>) => ({
 
 let primary: FakeWaServer | undefined;
 let secondary: FakeWaServer | undefined;
+let extras: FakeWaServer[] = [];
 afterEach(async () => {
-  await secondary?.close();
+  // A server takes about two seconds to stop: the secondaries together,
+  // then the primary, which removes the state dir.
+  await Promise.all([...extras, secondary].map((session) => session?.close()));
+  extras = [];
   secondary = undefined;
   await primary?.close();
   primary = undefined;
@@ -198,6 +206,213 @@ test("routing: the timing log names the session that replied", async () => {
   ]);
 });
 
+// ─── Found in review: ways around the rule ──────────────────────────────
+
+test("routing: the server's own notices reach a named session too", async () => {
+  primary = await startFakeWaServer(access(), {
+    env: { WHATSAPP_SESSION: "kitchen", WHATSAPP_QUIET: "0" },
+    files: routesFile({ [GROUP]: "garden", "*": "home" }),
+  });
+  const p = primary;
+  await p.until(
+    () => p.delivered().some((params) => params.meta?.chat_id === "system"),
+    "the connected notice",
+  );
+  // And a message for another session still does not.
+  p.upsert([textMessage({ id: "G-1", chat: GROUP, text: "for the garden" })]);
+  await pause(400);
+  expect(p.deliveredIds()).not.toContain("G-1");
+});
+
+test("routing: a direct chat is one chat however its id is written", async () => {
+  primary = await startFakeWaServer(
+    { ...access(), allowFrom: [MEMBER] },
+    { files: routesFile({ [MEMBER]: "kitchen" }) },
+  );
+  secondary = await startFakeWaServer(
+    {},
+    { secondaryOf: primary.dir, env: { WHATSAPP_SESSION: "kitchen" } },
+  );
+  const p = primary;
+  const s = secondary;
+  const withDevice = MEMBER.replace("@", ":0@");
+  const oldStyle = MEMBER.replace("@s.whatsapp.net", "@c.us");
+
+  // A message that arrives under another spelling still goes to its session.
+  p.upsert([
+    textMessage({ id: "D-1", chat: withDevice, text: "hello" }),
+    textMessage({ id: "U-1", chat: OTHER_GROUP, text: "for the rest" }),
+  ]);
+  await s.until(() => s.deliveredIds().includes("D-1"));
+  await p.until(() => p.deliveredIds().includes("U-1"));
+  expect(p.deliveredIds()).toEqual(["U-1"]);
+
+  for (const spelling of [MEMBER, withDevice, oldStyle]) {
+    const refused = await p.tool("reply", { chat_id: spelling, text: "x" });
+    expect([spelling, refused.isError]).toEqual([spelling, true]);
+    expect(textOf(refused)).toContain('belongs to the session "kitchen"');
+  }
+  expect(p.sends()).toEqual([]);
+  expect(
+    (await s.tool("reply", { chat_id: withDevice, text: "hi" })).isError,
+  ).toBeFalsy();
+  expect(p.sends()).toHaveLength(1);
+});
+
+test("routing: a message id does not open another session's chat", async () => {
+  const { primary: p, secondary: s } = await kitchenPair();
+  await oneInEach(p, s);
+  const sendsBefore = p.sends().length;
+  const refusals = [
+    // The message is the kitchen's, whatever chat_id is passed with it.
+    await p.tool("download_attachment", { file_id: "K-1" }),
+    await p.tool("react", {
+      chat_id: OTHER_GROUP,
+      message_id: "K-1",
+      emoji: "👍",
+    }),
+    await p.tool("edit_message", {
+      chat_id: OTHER_GROUP,
+      message_id: "K-1",
+      text: "x",
+    }),
+    // Quoting it would carry its text into the other chat.
+    await p.tool("reply", {
+      chat_id: OTHER_GROUP,
+      text: "quoting",
+      reply_to: "K-1",
+    }),
+    await p.tool("group_roster", { chat_id: GROUP }),
+    // And the other way round.
+    await s.tool("download_attachment", { file_id: "U-1" }),
+    await s.tool("reply", { chat_id: GROUP, text: "quoting", reply_to: "U-1" }),
+  ];
+  for (const [i, refused] of refusals.entries()) {
+    expect([i, refused.isError]).toEqual([i, true]);
+    expect([i, textOf(refused)]).toEqual([
+      i,
+      expect.stringMatching(/belongs to the session|is not routed to this/),
+    ]);
+  }
+  expect(p.sends()).toHaveLength(sendsBefore);
+  // Its own message is still its own.
+  expect(
+    (
+      await s.tool("react", {
+        chat_id: GROUP,
+        message_id: "K-1",
+        emoji: "👍",
+      })
+    ).isError,
+  ).toBeFalsy();
+  expect(
+    (
+      await p.tool("reply", {
+        chat_id: OTHER_GROUP,
+        text: "ok",
+        reply_to: "U-1",
+      })
+    ).isError,
+  ).toBeFalsy();
+});
+
+test("routing: list_groups and status show a session its own groups only", async () => {
+  const { primary: p, secondary: s } = await kitchenPair({
+    FAKE_WA_GROUPS: `${GROUP},${OTHER_GROUP}`,
+  });
+  const mine = textOf(await s.tool("list_groups"));
+  expect(mine).toContain(GROUP);
+  expect(mine).not.toContain(OTHER_GROUP);
+  const rest = textOf(await p.tool("list_groups"));
+  expect(rest).toContain(OTHER_GROUP);
+  expect(rest).not.toContain(GROUP);
+
+  const kitchenStatus = textOf(await s.tool("status"));
+  expect(kitchenStatus).toContain("Active groups: 1\n");
+  expect(kitchenStatus).toContain(`  ${GROUP}: mention=`);
+  expect(kitchenStatus).not.toContain(`  ${OTHER_GROUP}: mention=`);
+  const restStatus = textOf(await p.tool("status"));
+  expect(restStatus).toContain(`  ${OTHER_GROUP}: mention=`);
+  expect(restStatus).not.toContain(`  ${GROUP}: mention=`);
+});
+
+test("routing: status shows a session the reply times of its own chats only", async () => {
+  const { primary: p, secondary: s } = await kitchenPair({
+    WHATSAPP_TIMING_LOG: "1",
+  });
+  await oneInEach(p, s);
+  await s.tool("reply", { chat_id: GROUP, text: "on it" });
+  await p.tool("reply", { chat_id: OTHER_GROUP, text: "ok" });
+  const times = (text: string) =>
+    text.slice(text.indexOf("Reply times, last 24 hours"));
+  const mine = times(textOf(await s.tool("status")));
+  expect(mine).toContain(`  ${GROUP}: 1 reply`);
+  expect(mine).not.toContain(OTHER_GROUP);
+  const rest = times(textOf(await p.tool("status")));
+  expect(rest).toContain(`  ${OTHER_GROUP}: 1 reply`);
+  expect(rest).not.toContain(GROUP);
+});
+
+// A session on the original plugin attaches without a name and does not
+// filter for itself, so the primary must not send it another session's chat.
+test("routing: a secondary that gives no name is sent the unrouted chats only", async () => {
+  primary = await startFakeWaServer(access(), {
+    files: routesFile({ [GROUP]: "kitchen" }),
+  });
+  const p = primary;
+  const token = readFileSync(join(p.dir, ".ipc-token"), "utf8").trim();
+  const socket = connect(ipcSocketPath(resolve(p.dir)));
+  let received = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk) => (received += chunk));
+  try {
+    await new Promise((done, fail) => {
+      socket.once("connect", done);
+      socket.once("error", fail);
+    });
+    socket.write(JSON.stringify({ type: "hello", token }) + "\n");
+    await p.until(() => received.includes('"hello"'), "the hello to be taken");
+    p.upsert([
+      textMessage({ id: "K-1", chat: GROUP, text: "for the kitchen" }),
+      textMessage({ id: "U-1", chat: OTHER_GROUP, text: "for the rest" }),
+    ]);
+    await p.until(() => received.includes("U-1"), "the unrouted message");
+    await pause(300);
+    expect(received).not.toContain("K-1");
+    expect(received).not.toContain("for the kitchen");
+  } finally {
+    socket.destroy();
+  }
+});
+
+test('routing: "/new" in a routed chat reaches the session it belongs to', async () => {
+  const { primary: p, secondary: s } = await kitchenPair({
+    WHATSAPP_TIMING_LOG: "1",
+  });
+  const isNew = (params: any) =>
+    String(params.content).startsWith("The user requested /new");
+  p.upsert([textMessage({ id: "N-1", chat: GROUP, text: "/new" })]);
+  await s.until(() => s.delivered().some(isNew), '"/new" at the kitchen');
+  p.upsert([textMessage({ id: "N-2", chat: OTHER_GROUP, text: "/new" })]);
+  await p.until(() => p.delivered().some(isNew), '"/new" at the primary');
+  expect(
+    s
+      .delivered()
+      .filter(isNew)
+      .map((params) => params.meta.chat_id),
+  ).toEqual([GROUP]);
+  expect(
+    p
+      .delivered()
+      .filter(isNew)
+      .map((params) => params.meta.chat_id),
+  ).toEqual([OTHER_GROUP]);
+
+  // "/new" is not a message that waits for an answer: no time is recorded.
+  await s.tool("reply", { chat_id: GROUP, text: "fresh start" });
+  expect(() => readFileSync(join(p.dir, "timing.jsonl"), "utf8")).toThrow();
+});
+
 // The scheduler looks at the clock every 20 seconds, so this one test waits
 // for its first look. A scheduled task used to reach the primary's session
 // only; for a group routed elsewhere it has to go there instead.
@@ -215,6 +430,14 @@ test("routing: a scheduled task runs in the session its group is routed to", asy
     {},
     { secondaryOf: primary.dir, env: { WHATSAPP_SESSION: "kitchen" } },
   );
+  // A second session with the same name, and one without a name: a task
+  // must run once, in one session, and never in a session of another name.
+  const twin = await startFakeWaServer(
+    {},
+    { secondaryOf: primary.dir, env: { WHATSAPP_SESSION: "kitchen" } },
+  );
+  const unnamed = await startFakeWaServer({}, { secondaryOf: primary.dir });
+  extras = [twin, unnamed];
   const p = primary;
   const s = secondary;
   const tasks = (session: FakeWaServer) =>
@@ -222,10 +445,18 @@ test("routing: a scheduled task runs in the session its group is routed to", asy
       .delivered()
       .filter((params) => String(params.content).startsWith("[CRON]"))
       .map((params) => params.meta.chat_id);
+  const kitchen = () => [...tasks(s), ...tasks(twin)];
   const deadline = Date.now() + 28_000;
-  while (Date.now() < deadline && !(tasks(p).length > 0 && tasks(s).length > 0))
-    await new Promise((resolve) => setTimeout(resolve, 100));
+  while (
+    Date.now() < deadline &&
+    !(tasks(p).length > 0 && kitchen().length > 0)
+  )
+    await pause(100);
+  await pause(300);
 
-  expect([...new Set(tasks(s))]).toEqual([GROUP]);
-  expect([...new Set(tasks(p))]).toEqual([OTHER_GROUP]);
-}, 35_000);
+  // Each group's task ran once: the kitchen's in one of the two kitchens,
+  // the other in the primary. The unnamed secondary ran none, as before.
+  expect(kitchen()).toEqual([GROUP]);
+  expect(tasks(p)).toEqual([OTHER_GROUP]);
+  expect(tasks(unnamed)).toEqual([]);
+}, 40_000);

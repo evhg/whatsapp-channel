@@ -142,6 +142,7 @@ import {
   RouteTable,
   SESSION_FROM_ENVIRONMENT,
   callerSession,
+  notificationChat,
   routeChannelNotifications,
   routingStatusLines,
   sessionLabel,
@@ -150,7 +151,6 @@ import {
 } from "./lib/session-routes";
 import {
   createReplyTimer,
-  timeChannelNotifications,
   timingLogNote,
   timingStatusLines,
 } from "./lib/timing-log";
@@ -337,7 +337,12 @@ const AUTO_TYPING = autoTypingEnabled(process.env.WHATSAPP_AUTO_TYPING);
 // Which chats this session may hear and act in (lib/session-routes.ts).
 // Without WHATSAPP_SESSION and without routes.json: all of them, as before.
 const SESSION = sessionName(SESSION_FROM_ENVIRONMENT);
-const routes = new RouteTable(join(STATE_DIR, "routes.json"));
+// contactKey: one direct chat can be written several ways (a device number,
+// @c.us, an @lid id), and a route has to hold for all of them, as the
+// allowlist does.
+const routes = new RouteTable(join(STATE_DIR, "routes.json"), (chatId) =>
+  contactKey(chatId),
+);
 /** The session a tool call runs for; this process's own outside of one. */
 const actingSession = () => callerSession.getStore() ?? SESSION;
 // Default off: WHATSAPP_TIMING_LOG=1 records how long each reply took
@@ -821,8 +826,36 @@ function broadcastToSecondaries(method: string, params: unknown): void {
   // created): no meta value may be able to forge from_owner.
   if (OWNER_MESSAGES) params = sealChannelParams(method, params);
   const frame = encode({ type: "notify", method, params });
+  // Each secondary also filters for itself, but one running the original
+  // plugin does not: here it gets only what its session may hear (it gave no
+  // name, so the unrouted chats).
+  const chatId = notificationChat(method, params);
   for (const s of secondarySockets) {
-    if (!s.destroyed) s.write(frame);
+    if (s.destroyed) continue;
+    if (
+      chatId !== undefined &&
+      !routes.allows(secondarySessions.get(s) ?? "", chatId)
+    )
+      continue;
+    s.write(frame);
+  }
+}
+
+/** For what the original sends to the primary's own session only (a
+ *  scheduled task, "/new"): when the chat belongs to another session, hand
+ *  it to one attached secondary of that session instead. One, not all: two
+ *  sessions must not both run a task. Does nothing when the primary's own
+ *  session may hear the chat, which is always the case without routing. */
+function forwardToOwningSecondary(method: string, params: unknown): void {
+  const chatId = notificationChat(method, params);
+  if (chatId === undefined || routes.allows(SESSION, chatId)) return;
+  if (OWNER_MESSAGES) params = sealChannelParams(method, params);
+  const frame = encode({ type: "notify", method, params });
+  for (const s of secondarySockets) {
+    if (s.destroyed) continue;
+    if (!routes.allows(secondarySessions.get(s) ?? "", chatId)) continue;
+    s.write(frame);
+    return;
   }
 }
 
@@ -1474,13 +1507,18 @@ function loadAccess(): Access {
   return BOOT_ACCESS ?? readAccessFile();
 }
 
-function assertAllowedChat(chat_id: string): void {
-  // A session's tool call may only act in a chat routed to that session.
-  // Outside a tool call there is no session, and no such limit.
+/** A session's tool call may only act in a chat routed to that session
+ *  (lib/session-routes.ts). Outside a tool call there is no session and no
+ *  such limit; without routing every chat is every session's. */
+function assertOwnChat(chat_id: string): void {
   const caller = callerSession.getStore();
   const refusal =
     caller === undefined ? undefined : routes.refusal(caller, chat_id);
   if (refusal) throw new Error(refusal);
+}
+
+function assertAllowedChat(chat_id: string): void {
+  assertOwnChat(chat_id);
   const access = loadAccess();
   if (isAllowedJid(chat_id, access.allowFrom)) return;
   // Object.hasOwn, never `in`: access.groups is JSON.parse'd but still carries
@@ -2313,9 +2351,8 @@ setInterval(() => {
         logDiag(`${LOG_PREFIX}: cron notification failed: ${err}\n`);
       });
     // A scheduled task runs in the primary's session, as it always did,
-    // unless the group is routed to another session: then it goes there.
-    if (!routes.allows(SESSION, job.groupJid))
-      broadcastToSecondaries("notifications/claude/channel", cronParams);
+    // unless the group belongs to another session: then it goes there.
+    forwardToOwningSecondary("notifications/claude/channel", cronParams);
   }
 }, CRON_TICK_MS).unref();
 
@@ -2535,7 +2572,12 @@ function lookupKey(
   fromMe = false,
 ): WAMessageKey {
   const stored = messageKeyStore.get(message_id);
-  if (stored) return stored;
+  if (stored) {
+    // The stored key names the message's real chat, which need not be the
+    // chat_id the caller passed: that one has to be the caller's too.
+    assertOwnChat(stored.remoteJid ?? chat_id);
+    return stored;
+  }
   return { remoteJid: chat_id, fromMe, id: message_id };
 }
 
@@ -3286,9 +3328,6 @@ if (OWNER_MESSAGES) sealChannelNotifications(mcp);
 // Claude hears only the chats routed to this session. The secondaries get
 // every notification and do the same for themselves.
 routeChannelNotifications(mcp, (chatId) => routes.allows(SESSION, chatId));
-// A message counts as handed to Claude when its notification goes out. Put
-// on last, so it sees a message that belongs to another session too.
-if (replyTimer) timeChannelNotifications(mcp, replyTimer);
 
 /** The single chat a permission request is delivered to, and therefore the
  *  only chat that can answer it. access.owner is stamped once (see ownerStamp)
@@ -4150,6 +4189,8 @@ const handleToolCall = async (
           const quotedMsg = reply_to
             ? messageProtoStore.get(reply_to)
             : undefined;
+          // Quoting carries the quoted text into this chat.
+          if (quotedMsg) assertOwnChat(quotedMsg.key.remoteJid ?? chat_id);
 
           // Document mode: send as file attachment when text is very long
           if (docThreshold > 0 && text.length > docThreshold) {
@@ -4409,6 +4450,7 @@ const handleToolCall = async (
           throw new Error(
             "Message not found in store — it may have expired. Ask the sender to resend.",
           );
+        assertOwnChat(proto.key.remoteJid ?? "");
 
         const buffer = await downloadChannelMedia(proto);
         if (!buffer || buffer.length === 0)
@@ -4510,10 +4552,16 @@ const handleToolCall = async (
           const access = loadAccess();
           lines.push(`DM policy: ${access.dmPolicy}`);
           lines.push(`Allowed contacts: ${access.allowFrom.length}`);
-          const groupCount = Object.keys(access.groups).length;
+          // Only the groups the asking session may hear (all of them
+          // without routing).
+          const ownChat = routes.view(actingSession());
+          const ownGroups = Object.entries(access.groups).filter(([gid]) =>
+            ownChat(gid),
+          );
+          const groupCount = ownGroups.length;
           if (groupCount > 0) {
             lines.push(`Active groups: ${groupCount}`);
-            for (const [gid, policy] of Object.entries(access.groups)) {
+            for (const [gid, policy] of ownGroups) {
               const hasConfig = existsSync(groupConfigPath(gid));
               const hasMemory = existsSync(groupMemoryPath(gid));
               lines.push(
@@ -4541,7 +4589,11 @@ const handleToolCall = async (
             SESSION,
             ...secondarySessions.values(),
           ]),
-          ...timingStatusLines(process.env.WHATSAPP_TIMING_LOG, TIMING_FILE),
+          ...timingStatusLines(
+            process.env.WHATSAPP_TIMING_LOG,
+            TIMING_FILE,
+            routes.view(actingSession()),
+          ),
         );
         return { content: [{ type: "text", text: lines.join("\n") }] };
       }
@@ -4752,7 +4804,10 @@ const handleToolCall = async (
       case "list_groups": {
         if (!sock) throw new Error("WhatsApp not connected");
         const access = loadAccess();
-        const groups = await refreshGroupsMeta(sock);
+        const ownChat = routes.view(actingSession());
+        const groups = (await refreshGroupsMeta(sock)).filter((g) =>
+          ownChat(g.id),
+        );
         return {
           content: [
             {
@@ -4765,6 +4820,7 @@ const handleToolCall = async (
 
       case "group_roster": {
         const chat_id = args.chat_id as string;
+        assertOwnChat(chat_id);
         if (!sock) throw new Error("WhatsApp not connected");
         const access = loadAccess();
         const policy = access.groups[chat_id];
@@ -5299,6 +5355,7 @@ async function logOwnerHandReply(msg: WAMessage): Promise<void> {
   // on: resolveGroupName can take up to 10s, and a group message landing in
   // that window was flipped to replied by a hand reply that never saw it.
   markReplied(chatId);
+  replyTimer?.answeredByHand(chatId);
   const groupName = isGroup ? await resolveGroupName(chatId) : undefined;
 
   persistMessage({
@@ -5380,6 +5437,7 @@ async function handleOwnerTyped(
             );
           });
         broadcastToSecondaries("notifications/claude/channel", params);
+        replyTimer?.handedToClaude(chatId, msg.key.id);
       },
     },
   );
@@ -5829,27 +5887,30 @@ async function handleMessage(msg: WAMessage, backlog = false): Promise<void> {
       backlog,
       key: msg.key,
     });
+    const newParams = {
+      content:
+        "The user requested /new — clear your conversation context for this chat and start fresh. Do not reference prior messages.",
+      meta: {
+        chat_id: remoteJid,
+        message_id: messageId,
+        user: "system",
+        user_id: "system",
+        ts: new Date(timestamp * 1000).toISOString(),
+        ...(isGroup
+          ? {
+              chat_type: "group",
+              group_config_path: groupConfigPath(remoteJid),
+              group_memory_path: groupMemoryPath(remoteJid),
+            }
+          : {}),
+      },
+    };
+    // As for a scheduled task: to the session the chat belongs to.
+    forwardToOwningSecondary("notifications/claude/channel", newParams);
     mcp
       .notification({
         method: "notifications/claude/channel",
-        params: {
-          content:
-            "The user requested /new — clear your conversation context for this chat and start fresh. Do not reference prior messages.",
-          meta: {
-            chat_id: remoteJid,
-            message_id: messageId,
-            user: "system",
-            user_id: "system",
-            ts: new Date(timestamp * 1000).toISOString(),
-            ...(isGroup
-              ? {
-                  chat_type: "group",
-                  group_config_path: groupConfigPath(remoteJid),
-                  group_memory_path: groupMemoryPath(remoteJid),
-                }
-              : {}),
-          },
-        },
+        params: newParams,
       })
       .then(() => {
         if (newReadKey && sock && !(sock instanceof CloudApiSocket))
@@ -6088,6 +6149,7 @@ async function handleMessage(msg: WAMessage, backlog = false): Promise<void> {
       logDiag(`${LOG_PREFIX}: failed to deliver inbound to Claude: ${err}\n`);
     });
   broadcastToSecondaries("notifications/claude/channel", notifyParams);
+  replyTimer?.handedToClaude(remoteJid, messageId);
   // Handed to the agent: "typing…" stays up (started before media handling)
   // until it replies here (the reply tool stops it) or
   // WHATSAPP_TYPING_MAX_MINUTES runs out.

@@ -9,7 +9,6 @@ import {
   KEEP_TIMING_MS,
   ReplyTimer,
   createReplyTimer,
-  timeChannelNotifications,
   timingLogEnabled,
   timingLogNote,
   timingStatusLines,
@@ -278,37 +277,55 @@ describe("ReplyTimer", () => {
   });
 });
 
-describe("timeChannelNotifications", () => {
-  test("sees channel notifications and passes everything on untouched", async () => {
-    const { t, clock } = timer();
-    const sent: unknown[][] = [];
-    const server = {
-      async notification(...args: unknown[]) {
-        sent.push(args);
-      },
-    };
-    timeChannelNotifications(server, t);
-    t.messageReceived("M-1");
-    clock.at += 25;
-    const message = {
-      method: "notifications/claude/channel",
-      params: { content: "hi", meta: { chat_id: CHAT, message_id: "M-1" } },
-    };
-    const permission = {
-      method: "notifications/claude/channel/permission",
-      params: { request_id: "abcde", behavior: "allow" },
-    };
-    await server.notification(message, "extra");
-    await server.notification(permission);
-    await server.notification({ method: "notifications/claude/channel" });
+describe("what does not wait for Claude", () => {
+  test("a chat the account holder answered by hand has nothing waiting", () => {
+    const { t, lines, arrive, clock } = timer();
+    arrive("M-1");
+    arrive("M-2", OTHER);
+    t.answeredByHand(CHAT);
+    expect(t.replyStarted(CHAT).ids).toEqual([]);
+    // The other chat is untouched.
+    clock.at += 1000;
+    const reply = t.replyStarted(OTHER);
+    expect(reply.ids).toEqual(["M-2"]);
+    t.partSent(reply);
+    t.replyFinished(reply);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.chat_id).toBe(OTHER);
+  });
 
-    expect(sent).toEqual([
-      [message, "extra"],
-      [permission],
-      [{ method: "notifications/claude/channel" }],
-    ]);
-    expect(sent[0]![0]).toBe(message);
-    expect(t.replyStarted(CHAT).ids).toEqual(["M-1"]);
+  test("the account's own message during a reply is that reply's echo", () => {
+    const { t, lines, arrive } = timer();
+    arrive("M-1");
+    const reply = t.replyStarted(CHAT);
+    t.answeredByHand(CHAT);
+    t.partSent(reply);
+    t.replyFinished(reply);
+    expect(lines.map((line) => line.message_id)).toEqual(["M-1"]);
+    // Once the reply is over a hand reply counts again, also after a reply
+    // that sent nothing.
+    arrive("M-2");
+    t.replyFinished(t.replyStarted(CHAT));
+    t.answeredByHand(CHAT);
+    expect(t.replyStarted(CHAT).ids).toEqual([]);
+  });
+
+  test("a clock that steps back gives zero, never a negative time", () => {
+    const { t, lines, arrive, clock } = timer();
+    arrive("M-1", CHAT, 50);
+    clock.at -= 5000;
+    const reply = t.replyStarted(CHAT);
+    t.partSent(reply);
+    t.replyFinished(reply);
+    expect(lines).toHaveLength(1);
+    for (const key of [
+      "wait_s",
+      "to_claude_s",
+      "thinking_s",
+      "send_s",
+      "total_s",
+    ] as const)
+      expect([key, lines[0]![key] >= 0]).toEqual([key, true]);
   });
 });
 
@@ -410,18 +427,37 @@ describe("the file", () => {
     ]);
   });
 
+  test("timingSummary: only the chats the asker may see", () => {
+    const text = [
+      line("2026-12-29T07:00:00.000Z", { wait_s: 2 }),
+      line("2026-12-29T07:30:00.000Z", { chat_id: OTHER, wait_s: 1 }),
+    ].join("\n");
+    const mine = timingSummary(text, T0, (chatId) => chatId === OTHER);
+    expect(mine).toHaveLength(2);
+    expect(mine[1]).toContain(OTHER);
+    expect(mine.join("\n")).not.toContain(CHAT);
+    expect(timingSummary(text, T0, () => false)).toEqual([
+      "Reply times, last 24 hours: none recorded",
+    ]);
+  });
+
   test("timingStatusLines: nothing when off, a summary when on", () => {
     const dir = mkdtempSync(join(tmpdir(), "wa-timing-"));
     try {
       const file = join(dir, "timing.jsonl");
-      expect(timingStatusLines(undefined, file, T0)).toEqual([]);
-      expect(timingStatusLines("1", file, T0)).toEqual([
+      expect(timingStatusLines(undefined, file, undefined, T0)).toEqual([]);
+      expect(timingStatusLines("1", file, undefined, T0)).toEqual([
         "Reply times, last 24 hours: none recorded",
       ]);
       writeFileSync(file, `${line("2026-12-29T07:00:00.000Z")}\n`);
-      expect(timingStatusLines("1", file, T0)[1]).toContain("1 reply");
+      expect(timingStatusLines("1", file, undefined, T0)[1]).toContain(
+        "1 reply",
+      );
+      expect(timingStatusLines("1", file, () => false, T0)).toEqual([
+        "Reply times, last 24 hours: none recorded",
+      ]);
       // A directory where the file should be: reported, not thrown.
-      expect(timingStatusLines("1", dir, T0)).toEqual([
+      expect(timingStatusLines("1", dir, undefined, T0)).toEqual([
         "Reply times, last 24 hours: timing.jsonl could not be read",
       ]);
     } finally {

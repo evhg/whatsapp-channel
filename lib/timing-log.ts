@@ -90,7 +90,8 @@ export interface ReplyInProgress {
   finished: boolean;
 }
 
-const seconds = (ms: number) => Math.round(ms) / 1000;
+// Never negative: the clock can be set back between two readings.
+const seconds = (ms: number) => Math.max(0, Math.round(ms)) / 1000;
 
 export class ReplyTimer {
   private readonly received = new Map<
@@ -98,6 +99,8 @@ export class ReplyTimer {
     { at: number; phoneLagS?: number }
   >();
   private readonly waiting = new Map<string, Waiting>();
+  /** chat -> how many replies to it are going out right now. */
+  private readonly replying = new Map<string, number>();
 
   constructor(
     private readonly write: (line: TimingLine) => void,
@@ -120,9 +123,10 @@ export class ReplyTimer {
       this.received.delete(this.received.keys().next().value!);
   }
 
-  /** The message was handed to Claude: from here it waits for a reply. Only a
-   *  message seen by messageReceived counts, so a notification about anything
-   *  else (a reaction, a scheduled task) is ignored. */
+  /** The message was handed to Claude: from here it waits for a reply.
+   *  server.ts calls this where it delivers a message, and nowhere else: a
+   *  reaction, a poll vote, a scheduled task or "/new" is not a message
+   *  someone is waiting on. Only a message seen by messageReceived counts. */
   handedToClaude(chatId: unknown, id: unknown) {
     if (typeof chatId !== "string" || typeof id !== "string") return;
     const seen = this.received.get(id);
@@ -139,6 +143,18 @@ export class ReplyTimer {
       this.waiting.delete(this.waiting.keys().next().value!);
   }
 
+  /** The account holder answered this chat themselves, on their phone:
+   *  nothing in it is waiting for Claude any more, and no line is written
+   *  (a person's answer is not the assistant's reply time). Not while a
+   *  reply to that chat is going out: WhatsApp hands a send back as a
+   *  message of the account's own, and it can arrive before the send is
+   *  recorded as the server's, looking like a hand reply. */
+  answeredByHand(chatId: string) {
+    if (this.replying.get(chatId)) return;
+    for (const [id, w] of this.waiting)
+      if (w.chatId === chatId) this.waiting.delete(id);
+  }
+
   /** The `reply` tool was called for this chat. */
   replyStarted(
     chatId: string,
@@ -146,6 +162,7 @@ export class ReplyTimer {
     session?: string,
   ): ReplyInProgress {
     const startedAt = this.now();
+    this.replying.set(chatId, (this.replying.get(chatId) ?? 0) + 1);
     for (const [id, w] of this.waiting)
       if (startedAt - w.deliveredAt > FORGET_AFTER_MS) this.waiting.delete(id);
     const quoted = replyTo ? this.waiting.get(replyTo) : undefined;
@@ -179,6 +196,9 @@ export class ReplyTimer {
   replyFinished(reply: ReplyInProgress): TimingLine | undefined {
     if (reply.finished) return undefined;
     reply.finished = true;
+    const others = (this.replying.get(reply.chatId) ?? 1) - 1;
+    if (others > 0) this.replying.set(reply.chatId, others);
+    else this.replying.delete(reply.chatId);
     if (reply.firstSentAt === undefined || reply.lastSentAt === undefined)
       return undefined;
     const settled = reply.ids
@@ -268,25 +288,6 @@ export function createReplyTimer(
   });
 }
 
-/** Has the timer see every notification `server` sends to Claude, which is
- *  the moment a message is handed over. Notifications are passed on
- *  untouched. */
-export function timeChannelNotifications(
-  server: {
-    notification: (notification: any, ...rest: any[]) => Promise<void>;
-  },
-  timer: ReplyTimer,
-): void {
-  const send = server.notification.bind(server);
-  server.notification = (notification, ...rest) => {
-    if (notification?.method === "notifications/claude/channel") {
-      const meta = notification.params?.meta;
-      timer.handedToClaude(meta?.chat_id, meta?.message_id);
-    }
-    return send(notification, ...rest);
-  };
-}
-
 const median = (values: number[]) => {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = sorted.length >> 1;
@@ -299,7 +300,11 @@ const WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /** The lines the `status` tool adds: per chat, how many replies in the last
  *  24 hours, the usual and the worst wait, and where the usual wait went. */
-export function timingSummary(text: string, nowMs: number): string[] {
+export function timingSummary(
+  text: string,
+  nowMs: number,
+  mayShow: (chatId: string) => boolean = () => true,
+): string[] {
   const byChat = new Map<string, TimingLine[]>();
   for (const raw of text.split("\n")) {
     if (!raw) continue;
@@ -310,6 +315,7 @@ export function timingSummary(text: string, nowMs: number): string[] {
         continue;
       if (typeof line.chat_id !== "string" || typeof line.wait_s !== "number")
         continue;
+      if (!mayShow(line.chat_id)) continue;
       const lines = byChat.get(line.chat_id) ?? [];
       lines.push(line);
       byChat.set(line.chat_id, lines);
@@ -333,10 +339,12 @@ export function timingSummary(text: string, nowMs: number): string[] {
   return out;
 }
 
-/** What `status` adds: nothing when the setting is off. */
+/** What `status` adds: nothing when the setting is off. `mayShow` limits it
+ *  to the chats the asking session may hear (lib/session-routes.ts). */
 export function timingStatusLines(
   raw: string | undefined,
   file: string,
+  mayShow: (chatId: string) => boolean = () => true,
   nowMs = Date.now(),
 ): string[] {
   if (!timingLogEnabled(raw)) return [];
@@ -344,6 +352,7 @@ export function timingStatusLines(
     return timingSummary(
       existsSync(file) ? readFileSync(file, "utf8") : "",
       nowMs,
+      mayShow,
     );
   } catch {
     return ["Reply times, last 24 hours: timing.jsonl could not be read"];

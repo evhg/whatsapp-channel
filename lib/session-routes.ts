@@ -25,7 +25,7 @@
 // read the same files.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 
 /** WHATSAPP_SESSION as the process was started with it, read when this
  *  module loads: before server.ts copies ~/.whatsapp-channel/.env into
@@ -109,6 +109,13 @@ export function parseRoutes(text: string): ParsedRoutes {
     typeof v === "object" && v !== null && !Array.isArray(v);
   if (!isObject(value) || !isObject(value.routes))
     return { ok: false, error: 'expected { "routes": { … } }' };
+  // A "*" written one level too high would otherwise be dropped in silence.
+  const extra = Object.keys(value).filter((key) => key !== "routes");
+  if (extra.length)
+    return {
+      ok: false,
+      error: `only "routes" belongs at the top; found ${extra.map((key) => JSON.stringify(key)).join(", ")}`,
+    };
   const byChat = new Map<string, string>();
   let rest = "";
   for (const [chat, name] of Object.entries(value.routes)) {
@@ -118,16 +125,53 @@ export function parseRoutes(text: string): ParsedRoutes {
         error: `the session for ${JSON.stringify(chat)} is not a usable name (letters, digits, - and _, at most 32)`,
       };
     if (chat === "*") rest = name;
-    else if (chat.trim() === "")
-      return { ok: false, error: "a route has an empty chat id" };
+    else if (chat === "" || chat !== chat.trim())
+      return {
+        ok: false,
+        error: `the chat id ${JSON.stringify(chat)} is empty or has a space around it`,
+      };
     else byChat.set(chat, name);
   }
   return { ok: true, routes: { byChat, rest } };
 }
 
+/** Brings the ways one chat can be written to one form. WhatsApp writes a
+ *  direct chat several ways (with a device number, as @c.us, or as an @lid
+ *  id that maps to the phone number), and server.ts's allowlist treats them
+ *  as one chat (contactKey); the routes must do the same, or a chat routed
+ *  under one spelling is unrouted under another. */
+export type NormalizeChat = (chatId: string) => string;
+
+const asWritten: NormalizeChat = (chatId) => chatId;
+
 /** The session `chatId` belongs to; "" when it is not routed. */
-export function routeOf(routes: Routes, chatId: string): string {
-  return routes.byChat.get(chatId) ?? routes.rest;
+export function routeOf(
+  routes: Routes,
+  chatId: string,
+  normalize: NormalizeChat = asWritten,
+): string {
+  const exact = routes.byChat.get(chatId);
+  if (exact !== undefined) return exact;
+  if (normalize !== asWritten) {
+    const wanted = normalize(chatId);
+    for (const [chat, name] of routes.byChat)
+      if (normalize(chat) === wanted) return name;
+  }
+  return routes.rest;
+}
+
+/** The chat a channel notification is about, or undefined when it is about
+ *  none: another method, no chat_id, or one of the server's own notices
+ *  ("connected", a pairing code), which carry chat_id "system" and are for
+ *  every session. */
+export function notificationChat(
+  method: unknown,
+  params: unknown,
+): string | undefined {
+  if (method !== "notifications/claude/channel") return undefined;
+  const chatId = (params as { meta?: { chat_id?: unknown } } | null | undefined)
+    ?.meta?.chat_id;
+  return typeof chatId === "string" && chatId !== "system" ? chatId : undefined;
 }
 
 /** What the table is at one moment. `routes` is null when no session may
@@ -147,42 +191,60 @@ export class RouteTable {
   private stamp = "";
   private current: RouteState = { routes: NO_ROUTES, present: false };
   private lastGood: Routes | undefined;
+  private readonly normalize: NormalizeChat;
 
-  constructor(private readonly file: string) {}
+  constructor(
+    private readonly file: string,
+    normalize: NormalizeChat = asWritten,
+  ) {
+    // A chat id the normaliser cannot take is compared as written.
+    this.normalize =
+      normalize === asWritten
+        ? asWritten
+        : (chatId) => {
+            try {
+              return normalize(chatId);
+            } catch {
+              return chatId;
+            }
+          };
+  }
 
   state(): RouteState {
-    let stamp: string;
     try {
-      if (!existsSync(this.file)) {
-        // Removing the file removes the routes; that is not a mistake to
-        // guard against, so the last version is forgotten with it.
-        this.stamp = "";
-        this.lastGood = undefined;
-        return (this.current = { routes: NO_ROUTES, present: false });
-      }
-      const st = statSync(this.file);
-      stamp = `${st.mtimeMs}:${st.size}:${st.ino}`;
+      // lstat, not exists: a link that points nowhere is still something
+      // put there on purpose, and must not read as "no routes".
+      lstatSync(this.file);
     } catch (err) {
-      return this.failed(`cannot be read (${(err as Error).message})`, "");
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT")
+        return this.failed(`cannot be read (${(err as Error).message})`);
+      // Removing the file removes the routes; that is not a mistake to
+      // guard against, so the last version is forgotten with it.
+      this.stamp = "";
+      this.lastGood = undefined;
+      return (this.current = { routes: NO_ROUTES, present: false });
     }
-    if (stamp === this.stamp) return this.current;
     let parsed: ParsedRoutes;
     try {
+      const st = statSync(this.file);
+      const stamp = `${st.mtimeMs}:${st.size}:${st.ino}`;
+      if (stamp === this.stamp) return this.current;
       parsed = parseRoutes(readFileSync(this.file, "utf8"));
+      if (parsed.ok) this.stamp = stamp;
     } catch (err) {
-      return this.failed(`cannot be read (${(err as Error).message})`, "");
+      return this.failed(`cannot be read (${(err as Error).message})`);
     }
-    if (!parsed.ok) return this.failed(parsed.error, stamp);
-    this.stamp = stamp;
+    if (!parsed.ok) return this.failed(parsed.error);
     this.lastGood = parsed.routes;
     return (this.current = { routes: parsed.routes, present: true });
   }
 
   /** A file that broke while running keeps the last good routes in force,
    *  so a slip of the hand in an edit changes nothing until it is fixed. A
-   *  file that was never readable closes everything. */
-  private failed(error: string, stamp: string): RouteState {
-    this.stamp = stamp;
+   *  file that was never readable closes everything. A broken file is read
+   *  again at every question, so the fix is seen however it was saved. */
+  private failed(error: string): RouteState {
+    this.stamp = "";
     return (this.current = {
       routes: this.lastGood ?? null,
       present: true,
@@ -199,7 +261,7 @@ export class RouteTable {
   view(session: string): (chatId: string) => boolean {
     const { routes } = this.state();
     if (!routes) return () => false;
-    return (chatId) => routeOf(routes, chatId) === session;
+    return (chatId) => routeOf(routes, chatId, this.normalize) === session;
   }
 
   /** Why `session` may not act in `chatId`, or undefined when it may. */
@@ -207,7 +269,7 @@ export class RouteTable {
     const { routes, error } = this.state();
     if (!routes)
       return `routes.json cannot be used (${error}); no session may act in any chat until it is fixed`;
-    const owner = routeOf(routes, chatId);
+    const owner = routeOf(routes, chatId, this.normalize);
     if (owner === session) return undefined;
     const mine = sessionLabel(session);
     return owner === ""
@@ -223,8 +285,8 @@ export const callerSession = new AsyncLocalStorage<string>();
 
 /** Lets `server` send a channel notification to its Claude session only for
  *  a chat this process's session may hear. Every process, primary and
- *  secondary, filters for itself; a notification that names no chat (the
- *  "connected" notice, say) and every other method pass. A dropped one
+ *  secondary, filters for itself; a notification that is about no chat
+ *  (notificationChat) and every other method pass. A dropped one
  *  resolves like a sent one: the message is in the log and waits there for
  *  the session it belongs to. */
 export function routeChannelNotifications(
@@ -235,11 +297,8 @@ export function routeChannelNotifications(
 ): void {
   const send = server.notification.bind(server);
   server.notification = (notification, ...rest) => {
-    if (notification?.method === "notifications/claude/channel") {
-      const chatId = notification.params?.meta?.chat_id;
-      if (typeof chatId === "string" && !mayHear(chatId))
-        return Promise.resolve();
-    }
+    const chatId = notificationChat(notification?.method, notification?.params);
+    if (chatId !== undefined && !mayHear(chatId)) return Promise.resolve();
     return send(notification, ...rest);
   };
 }

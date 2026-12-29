@@ -343,6 +343,10 @@ Decisions, each of which the owner can reverse:
    (`thinking_s`), and sending (`send_s`). `messages.jsonl` could not give this: its
    time stamps are WhatsApp's, in whole seconds, and it has no "handed to Claude".
 2. **Only the `reply` tool counts as an answer.** Not a reaction, not a poll.
+   And only a message waits: a reaction, a poll vote, `/new` and a scheduled
+   task are not timed. A chat the account holder answered by hand has nothing
+   waiting (unless a reply to it is going out at that moment: the reply's own
+   echo can look like a hand reply).
 3. **A reply settles everything waiting in the chat,** counted from the oldest
    message, unless it quotes one waiting message: then that one alone.
 4. **Forgotten after an hour.** A message still unanswered then is dropped from
@@ -373,24 +377,41 @@ Decisions, each of which the owner can reverse:
    still be told about another session's chats and could go and answer them.
 3. **`routes.json` is its own file,** not a field in `access.json`, so the
    original's file format and its `access` skill are untouched.
-4. **Every process filters for itself.** The primary still sends every
-   notification to every secondary; each one drops what is not its own. A
-   secondary gives its name when it connects, and its tool calls run under that
-   name in the primary.
+4. **Filtered twice.** A secondary gives its name when it connects, and its
+   tool calls run under that name in the primary. The primary sends a secondary
+   only the chats of its name, and each process also drops what is not its own.
+   A session on a version without routing gives no name, so it gets the
+   unrouted chats only.
 5. **A broken file.** While running: the last readable version stays in force.
    At start: no session hears or may act anywhere until it is fixed. Messages are
    kept in the log meanwhile. Failing open would hand a routed chat to the wrong
    session, which is the thing routing exists to prevent.
-6. **Scheduled tasks follow the route.** For an unrouted group they run in the
-   primary's session, as before.
+6. **Scheduled tasks and `/new` follow the route,** to one session: with two
+   sessions of the owning name, to the first that attached. If no session of
+   that name is attached the task does not run and is not made up later. For a
+   chat the primary's own session may hear, nothing changed.
 7. **`WHATSAPP_SESSION` in the shared `.env` file is ignored,** because it would
    give every session the same name.
+8. **A route holds for every way a direct chat is written** (device number,
+   `@c.us`, `@lid`), through the same `contactKey` the allowlist uses.
+9. **A message id is checked against its own chat,** not the `chat_id` passed
+   with it: `react`, `edit_message`, `download_attachment` and a quoted
+   `reply_to` are refused for a message from another session's chat.
+10. **The server's own notices** (`chat_id` "system") are about no chat and are
+    never dropped.
 
 Known gaps:
 
 - What the server sends by itself is not restricted: the ack reaction, a read
   receipt and "typing…" still happen for a chat whose session is not running.
-- In Cloud API mode `status` does not show the routing lines.
+- In Cloud API mode `status` shows neither the routing lines nor the reply times.
+- Still shared by every session: the pending pairing codes in `status`, the
+  count of aged-out chats in `catch_up`, and `tasks.md`.
+- A message for a session that is not attached is timed from when the server had
+  it, so its `thinking_s` includes the time until that session answered.
+- `send_poll` is not a reply: a poll sent as the answer leaves the message
+  waiting in the timing until a `reply` or the one-hour limit.
+- A scheduled task whose session is not attached at that minute is lost.
 - It is not a security wall: every session runs as the same user and can read
   the same files. Item 5 (permissions in code) is the place for real limits.
 - Not confirmed: whether a name set in a project's Claude Code settings reaches
@@ -400,6 +421,26 @@ How many sessions: each Claude Code session needs a few gigabytes of memory, so 
 dozen assistants cannot each have a session on one laptop. Group chats into a few
 sessions by how much they may do, and keep each group's own rules in that group's
 `config.md`, which the plugin already loads per group.
+
+### Review of items 2 and 4
+
+The same second model reviewed both. Its first verdict was "do not ship": the
+routing rule could be got around. All of these are fixed, each with a test:
+
+- The server's own notices were dropped for a named session (decision 10).
+- A direct chat written another way slipped past its route (decision 8).
+- A message id opened another session's chat: `download_attachment`, `react`,
+  `edit_message`, a quoted `reply_to` (decision 9). `group_roster` had no check.
+- A secondary on a version without routing was sent every chat (decision 4).
+- `list_groups`, and the group and reply-time lines of `status`, showed every
+  session every chat.
+- A scheduled task ran twice with two sessions of one name, and `/new` never
+  reached a secondary (decision 6).
+- `routes.json`: a link pointing nowhere read as "no routes"; a `"*"` one level
+  too high was dropped in silence; a broken file was not read again when its
+  time stamp did not change.
+- Timing: `/new`, reactions and poll votes counted as waiting messages; a hand
+  reply did not clear the wait; a clock stepping back could give a negative time.
 
 ### Test rig
 

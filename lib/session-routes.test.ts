@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -15,6 +16,7 @@ import {
   RouteTable,
   UNUSABLE_SESSION,
   callerSession,
+  notificationChat,
   parseRoutes,
   routeChannelNotifications,
   routeOf,
@@ -134,6 +136,13 @@ describe("parseRoutes", () => {
       `{"routes":{"${GROUP}":null}}`,
       '{"routes":{"":"kitchen"}}',
       '{"routes":{"*":"!"}}',
+      // A "*" one level too high, or anything else beside "routes".
+      `{"routes":{"${GROUP}":"kitchen"},"*":"home"}`,
+      '{"routes":{},"note":"x"}',
+      // A chat id with a space around it would never match a chat.
+      `{"routes":{" ${GROUP}":"kitchen"}}`,
+      `{"routes":{"${GROUP}\n":"kitchen"}}`,
+      '{"routes":{" ":"kitchen"}}',
     ])
       expect([text, parseRoutes(text).ok]).toEqual([text, false]);
   });
@@ -275,6 +284,98 @@ describe("RouteTable", () => {
     expect(table.state().routes).toBeNull();
     expect(table.allows("", GROUP)).toBe(false);
   });
+
+  test("a link that points nowhere closes everything, it is not 'no file'", () => {
+    symlinkSync(join(dir, "gone.json"), file);
+    const state = table.state();
+    expect(state.present).toBe(true);
+    expect(state.routes).toBeNull();
+    expect(table.allows("", GROUP)).toBe(false);
+    expect(table.allows("kitchen", GROUP)).toBe(false);
+  });
+
+  test("a broken file is read again even when its stamp did not change", () => {
+    // Same size, same time, same file: only the content differs.
+    const at = new Date("2026-12-29T09:00:00Z");
+    const put = (text: string) => {
+      writeFileSync(file, text);
+      utimesSync(file, at, at);
+    };
+    const good = JSON.stringify({ routes: { [GROUP]: "kitchen" } });
+    put(good.replace('"routes"', '"routez"'));
+    expect(table.state().routes).toBeNull();
+    put(good);
+    expect(table.state().error).toBeUndefined();
+    expect(table.allows("kitchen", GROUP)).toBe(true);
+  });
+
+  test("one chat written several ways is one chat", () => {
+    // Stands in for server.ts's contactKey: drops a device number, reads
+    // @c.us as @s.whatsapp.net, and knows one @lid id.
+    const normalize = (chatId: string) => {
+      if (chatId === "777000111@lid") return "15550002222@s.whatsapp.net";
+      return chatId.replace(/:\d+@/, "@").replace(/@c\.us$/, "@s.whatsapp.net");
+    };
+    const DM = "15550002222@s.whatsapp.net";
+    const spellings = [
+      DM,
+      "15550002222:0@s.whatsapp.net",
+      "15550002222:17@s.whatsapp.net",
+      "15550002222@c.us",
+      "777000111@lid",
+    ];
+    for (const listed of spellings) {
+      routes({ [listed]: "kitchen" });
+      const t = new RouteTable(file, normalize);
+      for (const asked of spellings) {
+        expect([listed, asked, t.allows("kitchen", asked)]).toEqual([
+          listed,
+          asked,
+          true,
+        ]);
+        expect(t.allows("", asked)).toBe(false);
+        expect(t.refusal("", asked)).toContain(
+          'belongs to the session "kitchen"',
+        );
+      }
+      // Another contact, and a group, are untouched by it.
+      expect(t.allows("kitchen", "15550003333@s.whatsapp.net")).toBe(false);
+      expect(t.allows("", GROUP)).toBe(true);
+    }
+    // Without a normaliser the spellings are different chats, as before.
+    routes({ [DM]: "kitchen" });
+    expect(table.allows("kitchen", "15550002222:0@s.whatsapp.net")).toBe(false);
+  });
+
+  test("a normaliser that throws on a chat id compares it as written", () => {
+    routes({ [GROUP]: "kitchen" });
+    const t = new RouteTable(file, (chatId) => {
+      if (chatId === "bad") throw new Error("no");
+      return chatId;
+    });
+    expect(t.allows("", "bad")).toBe(true);
+    expect(t.allows("kitchen", GROUP)).toBe(true);
+  });
+});
+
+describe("notificationChat", () => {
+  const CHANNEL = "notifications/claude/channel";
+  test("the chat of a channel notification, and nothing for the rest", () => {
+    expect(notificationChat(CHANNEL, { meta: { chat_id: GROUP } })).toBe(GROUP);
+    // The server's own notices are for every session.
+    expect(notificationChat(CHANNEL, { meta: { chat_id: "system" } })).toBe(
+      undefined,
+    );
+    expect(notificationChat(CHANNEL, { content: "x" })).toBeUndefined();
+    expect(notificationChat(CHANNEL, undefined)).toBeUndefined();
+    expect(notificationChat(CHANNEL, null)).toBeUndefined();
+    expect(notificationChat(CHANNEL, { meta: { chat_id: 7 } })).toBeUndefined();
+    expect(
+      notificationChat("notifications/claude/channel/permission", {
+        meta: { chat_id: GROUP },
+      }),
+    ).toBeUndefined();
+  });
 });
 
 describe("routeChannelNotifications", () => {
@@ -297,6 +398,10 @@ describe("routeChannelNotifications", () => {
       params: { content: "b", meta: { chat_id: OTHER } },
     };
     const noChat = { method: CHANNEL, params: { content: "connected" } };
+    const system = {
+      method: CHANNEL,
+      params: { content: "connected", meta: { chat_id: "system" } },
+    };
     const permission = {
       method: "notifications/claude/channel/permission",
       params: { request_id: "abcde", behavior: "allow", chat_id: OTHER },
@@ -304,12 +409,14 @@ describe("routeChannelNotifications", () => {
     await server.notification(mine, "extra");
     await expect(server.notification(theirs)).resolves.toBeUndefined();
     await server.notification(noChat);
+    await server.notification(system);
     await server.notification(permission);
     await server.notification({ method: CHANNEL });
 
     expect(sent).toEqual([
       [mine, "extra"],
       [noChat],
+      [system],
       [permission],
       [{ method: CHANNEL }],
     ]);
