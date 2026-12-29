@@ -12,7 +12,9 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 
 export type IpcMessage =
-  | { type: "hello"; token: string }
+  // `session`: the secondary's WHATSAPP_SESSION name, when it has one (added
+  // in the evhg/whatsapp-channel fork, lib/session-routes.ts).
+  | { type: "hello"; token: string; session?: string }
   | { type: "call"; id: string; name: string; args: Record<string, unknown> }
   | { type: "result"; id: string; result: unknown }
   | { type: "notify"; method: string; params: unknown };

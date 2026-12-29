@@ -59,6 +59,12 @@ if (!isStaticMode()) {
     // Fork versions are "<the original's version they are based on>-evhg.<n>"
     // (docs/fork/HANDOFF.md, section 11).
     {
+      version: "0.34.3-evhg.3",
+      notes: [
+        "WHATSAPP_SESSION plus routes.json give each chat to one session; nothing changes without them.",
+      ],
+    },
+    {
       version: "0.34.3-evhg.2",
       notes: [
         "WHATSAPP_TIMING_LOG=1 records how long each reply took; status shows the last 24 hours (default off).",
