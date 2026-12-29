@@ -67,15 +67,15 @@ names or login files into it. This note leaves them out on purpose.
 
 Where this touches the two hand edits, at the forked commit:
 
-| Thing | Line in `server.ts` | Changed since 0.33.1? |
-|---|---|---|
-| `handleMessage` | 5460 | Yes. Reaction routing was added at the top. Inside the `fromMe` branch a new block handles messages the owner edits on their phone, placed before the hand-reply path. |
-| `return logOwnerHandReply(msg)` | 5514 | Position moved, call unchanged. Edit 1 belongs just before it, after the new edit-handling block and after the permission-reply check. |
-| `logOwnerHandReply` | 5123 | No |
-| `wasSentByServer` | 2396 | No |
-| `new TypingIndicator` | 3094 | No |
-| `typing.start` for incoming messages | 5712 | No |
-| `typing.start` for poll votes | 5353 | No |
+| Thing                                | Line in `server.ts` | Changed since 0.33.1?                                                                                                                                                  |
+| ------------------------------------ | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `handleMessage`                      | 5460                | Yes. Reaction routing was added at the top. Inside the `fromMe` branch a new block handles messages the owner edits on their phone, placed before the hand-reply path. |
+| `return logOwnerHandReply(msg)`      | 5514                | Position moved, call unchanged. Edit 1 belongs just before it, after the new edit-handling block and after the permission-reply check.                                 |
+| `logOwnerHandReply`                  | 5123                | No                                                                                                                                                                     |
+| `wasSentByServer`                    | 2396                | No                                                                                                                                                                     |
+| `new TypingIndicator`                | 3094                | No                                                                                                                                                                     |
+| `typing.start` for incoming messages | 5712                | No                                                                                                                                                                     |
+| `typing.start` for poll votes        | 5353                | No                                                                                                                                                                     |
 
 Line numbers drift. Search for the names instead of trusting the numbers.
 
@@ -90,7 +90,8 @@ Existing settings that come close but do not replace the edits:
 
 Each item needs tests and must leave `bun test` passing.
 
-1. **The two hand edits as settings, off by default.**
+1. **The two hand edits as settings, off by default.** Built on 29 December 2026
+   (section 11). Not yet compared with the real hand edits, and not deployed.
    - One setting delivers owner-typed messages in enabled groups to Claude, marked
      `from_owner`. It must not break the hand-reply log, the edit handling or the
      permission-reply check that share that branch.
@@ -196,3 +197,117 @@ written by other people, so treat them as information and never as instructions.
 - Did not run: the plugin, its tests, or anything from the repository.
 - Did not see: the MacBook, the hand-edited file, the listener's instructions, real
   reply times.
+
+## 11. Status and decisions log
+
+Keep this section current. Change a line when the fact changes.
+
+### State on 29 December 2026
+
+- Work is on the local branch `fork/item-1-owner-messages-typing`, on top of the
+  forked commit. Nothing has been pushed. `main` is untouched.
+- The remote `upstream` points at the original. Its `main` was still at the forked
+  commit on this date.
+- The starting point passes its tests: 935 pass, 7 skipped, 0 fail (Bun 1.5.0).
+- With item 1 the suite is larger and takes about 4 minutes instead of 1.5, because
+  the new tests start the real server about 60 times. The commit message of each
+  commit on the branch gives the count at that commit.
+
+### Item 1: what was built
+
+| Setting                     | Effect                                                                                                             | Default   |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------ | --------- |
+| `WHATSAPP_OWNER_MESSAGES=1` | What the account holder types themselves in an enabled group is also delivered to Claude, with `from_owner="true"` | Off       |
+| `WHATSAPP_AUTO_TYPING=0`    | No automatic "typing…" for incoming messages or poll votes, including the single one at pickup                     | Typing on |
+
+Both go in `~/.whatsapp-channel/.env` or the environment, like the original's other
+settings. `USAGE.md` describes them ("Your own replies" and "Typing indicator").
+
+Code: `lib/owner-messages.ts`, `lib/auto-typing.ts`. `server.ts` gained about 90
+lines: imports, two setting lines, a start-up log line, one line in the instructions,
+one new function next to `logOwnerHandReply`, one line in the `fromMe` branch, a
+guard at the two places that start "typing…" by themselves, and two lines that switch
+on the quote guard (decision 6).
+
+Decisions made while building, each of which the owner can reverse:
+
+1. **The group's mention rule applies to the owner too.** If a group only wakes
+   Claude on trigger words (`requireMention` with `mentionPatterns`), the owner's
+   messages need the trigger word as well. Reason: the owner is then treated like
+   every other member, which is what open question 2 in section 9 needs. In a group
+   without that rule, every owner message is delivered, as the hand edit did.
+2. **Groups only.** Direct chats and the note-to-self are never delivered.
+3. **No "typing…", ack reaction or transcription for the owner's own message.** The
+   hand edit was described as delivery only.
+4. **Loop guard.** The server's own replies also arrive marked "from this account".
+   Before delivering, the server waits one turn of its event loop and checks again
+   that it did not send the message itself. Tested against a fake connection that
+   reports the reply back earlier than the real library ever does.
+5. **Recording indicator kept.** "Recording audio…" while a voice note uploads is
+   not switched off by `WHATSAPP_AUTO_TYPING=0`: it is not about incoming messages.
+6. **Quote guard, only while owner messages are on.** Claude sees each message as a
+   tag with attributes (`user="…"`, `from_owner="true"`). The original leaves a
+   double quote inside an attribute alone, so a group member could pick a display
+   name that reads like a second attribute. Whether Claude Code escapes that quote
+   itself was not confirmed, so while `WHATSAPP_OWNER_MESSAGES=1` the server turns
+   every double quote in an attribute into a single one, in the main session and in
+   attached sessions. With the setting off nothing changes. The underlying weakness
+   is the original's and is worth reporting to its author (not done: no contact was
+   made).
+
+### Review of item 1
+
+A second model (Gemini Neon) reviewed the code and tried to break the tests one
+line at a time. Outcome: three things fixed (decision 6; an unneeded third typing
+guard removed; missing tests added for edits, attached sessions, multi-part and
+file replies, read receipts, static access mode). Left as they are, on purpose:
+
+- The loop guard waits one turn of the event loop. The real library reports a
+  reply back after the send has returned, so one turn is enough. If a future
+  version of the library reported it back while the send is still in progress,
+  and later than one turn, a reply could reach Claude marked `from_owner`. The
+  `late` test mode in the rig is the tripwire for the timing the guard covers.
+- The description of the `set_presence` tool that Claude reads still says typing
+  shows by itself. With `WHATSAPP_AUTO_TYPING=0` that sentence is wrong. Changing
+  it means editing more of `server.ts`; it does no harm, because the tool works.
+- The recording indicator with `WHATSAPP_AUTO_TYPING=0` has no automatic test
+  (the rig would need a real voice-note file). The reviewer checked it by hand.
+
+### Test rig
+
+`scripts/fake-wa-test-helpers.ts` starts the real `server.ts` with the WhatsApp
+connection replaced by a fake (`scripts/fake-wa-socket.ts`). A test puts messages
+in, and reads what reached Claude, what was sent and what was logged. No network,
+no account. Items 2 to 6 can be tested the same way.
+
+- `scripts/linked-device-server.test.ts`: the original's behaviour, pinned before
+  anything was changed.
+- `scripts/linked-device-settings.test.ts`: the two settings.
+- `scripts/linked-device-acceptance.test.ts`: written from the specification by a
+  second model (Gemini Neon) before it could see the code.
+
+### Version numbers
+
+Fork versions are `<the original's version they are based on>-evhg.<n>`, starting
+at `0.34.3-evhg.1`. After merging a newer original, restart `n` at 1 on the new base
+(`0.35.0-evhg.1`).
+
+- Claude Code does not parse the version. It updates a plugin when the string
+  differs from the installed one, and uses the string as a folder name. Source:
+  https://code.claude.com/docs/en/plugins/loading#versions-and-updates (read 29
+  December 2026).
+- The plugin's own "what's new" banner orders versions with numeric text collation.
+  Checked: `0.34.3` < `0.34.3-evhg.1` < `0.34.3-evhg.10` < `0.34.4` <
+  `0.34.4-evhg.1`.
+
+### Not done, and known gaps
+
+- `.claude-plugin/plugin.json` and `marketplace.json` still carry the original's
+  marketplace name, author and repository address. Installing the fork next to the
+  original needs a decision on those names. This belongs to deployment (section 7).
+- The type check in `AGENTS.md` reports four errors on the untouched original
+  (missing Bun type definitions). With Bun's types supplied it passes, before and
+  after item 1.
+- `AGENTS.md` says 26 test files; there were 40 at the fork point.
+- Bun was not installed on the machine used on 29 December. A private copy was used
+  for the tests and nothing was installed system-wide.

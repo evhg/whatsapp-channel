@@ -152,11 +152,11 @@ diagnostic line and no log line. The one diagnostic line per inbound batch that 
 **Off by default.** Without it, Claude never hears you in a group: your own messages are only logged, as above. Set `WHATSAPP_OWNER_MESSAGES=1` (in the environment or `~/.whatsapp-channel/.env`) and a message you type yourself in an enabled group is also delivered to Claude, like any other member's, with `from_owner="true"` in its meta. This is for an assistant that runs on your own number and should answer you in the group as it answers everyone else.
 
 - Only groups you have enabled. A direct chat and your note-to-self are never delivered.
-- The group's mention rule applies to you as it does to every member: with `requireMention` on, only a message that matches one of your `mentionPatterns` is delivered. The group's own `allowFrom` list never blocks you.
+- The group's mention rule applies to you as it does to every member: with `requireMention` on, only a message that matches one of your `mentionPatterns` (or @-mentions the account) is delivered. The group's own `allowFrom` list never blocks you.
 - The message is logged as a hand reply exactly as before, and still marks what was waiting in that chat as answered.
 - Messages typed while the server was offline are logged, not delivered. An edit of an earlier message and an answer to a permission request are handled as before.
 - No "typing…", ack reaction or read receipt is sent for your own message. A voice note is delivered as an attachment, not transcribed.
-- `from_owner` is set by the server from WhatsApp's own "sent by this account" flag. Nothing a group member writes can set it.
+- `from_owner` is set by the server from WhatsApp's own "sent by this account" flag. Nothing a group member writes can set it. While the setting is on, a double quote in any other attribute Claude is shown (a display name, a file name) is replaced by a single one, so that a name cannot be written to look like a second attribute.
 
 Two things to know before turning it on. Claude's replies and your own messages come from the same number, so the other members cannot tell them apart unless Claude's instructions make it say so (a prefix, for example). And anything else that sends from your account, such as a second copy of this server or another automation on the same number, looks like you typing and is delivered too. The server never delivers its own sends back to Claude, but it cannot recognise another program's.
 
@@ -182,7 +182,7 @@ On linked device, the chat shows "typing…" while the assistant works on a mess
 
 Set `WHATSAPP_TYPING_MAX_MINUTES` in `~/.whatsapp-channel/.env` to change the cap: any number of minutes up to 60 (higher is clamped to 60). `0` turns the kept-up indicator off and leaves only the single "typing…" at pickup that earlier versions sent. A message the assistant never answers keeps "typing…" up until the cap, so keep it short if that happens often.
 
-Set `WHATSAPP_AUTO_TYPING=0` to send no "typing…" at all for incoming messages and poll votes: neither the kept-up indicator nor the single update at pickup. Use it when the account is also your own number and you do not want every message in a busy group to show you as typing. The `set_presence` tool still works, so the assistant can show "typing…" when it chooses to, and "recording audio…" still shows while a voice note uploads. Only the exact value `0` turns it off; anything else is reported in `diag.log` and leaves typing on.
+Set `WHATSAPP_AUTO_TYPING=0` to send no "typing…" at all for incoming messages and poll votes: neither the kept-up indicator nor the single update at pickup. Use it when the account is also your own number and you do not want every message in a busy group to show you as typing. The `set_presence` tool still works, so the assistant can show "typing…" when it chooses to, and "recording audio…" still shows while a voice note uploads. Only the exact value `0` turns it off. Any other value leaves typing on, and unless it is `1` the server says so in `diag.log`.
 
 ## Photos & Media
 

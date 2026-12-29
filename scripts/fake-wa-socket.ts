@@ -61,6 +61,19 @@ const version = async () => ({ version: [2, 3000, 1], isLatest: true });
 export const fetchLatestWaWebVersion = version;
 export const fetchLatestBaileysVersion = version;
 
+// A file's bytes are of no use in the call log; its size is. A short Buffer
+// (a poll's secret) is kept as it is.
+function slim(content: Record<string, any>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(content).map(([key, value]) => [
+      key,
+      Buffer.isBuffer(value) && value.length > 64
+        ? { bytes: value.length }
+        : value,
+    ]),
+  );
+}
+
 // A Buffer the test put in an event (a poll vote's sealed payload) crosses
 // the file as {type: "Buffer", data: [...]}; server.ts needs the bytes back.
 function reviveBuffer(_key: string, value: any): unknown {
@@ -69,13 +82,36 @@ function reviveBuffer(_key: string, value: any): unknown {
     : value;
 }
 
+// The message Baileys would build for a send, closely enough that its echo
+// has the content server.ts looks at: text, media kind, an edit, a reaction.
 function sentMessage(content: Record<string, any>): Record<string, unknown> {
-  if (typeof content.text === "string")
-    return { extendedTextMessage: { text: content.text } };
+  if (content.edit)
+    return {
+      protocolMessage: {
+        type: 14, // MESSAGE_EDIT
+        key: content.edit,
+        editedMessage: { conversation: content.text ?? "" },
+      },
+    };
   if (content.react)
     return {
       reactionMessage: { key: content.react.key, text: content.react.text },
     };
+  if (content.poll) return { pollCreationMessage: { name: content.poll.name } };
+  for (const kind of ["image", "video", "audio", "document", "sticker"])
+    if (content[kind])
+      return {
+        [`${kind}Message`]: {
+          mimetype: content.mimetype ?? "application/octet-stream",
+          ...(content.caption ? { caption: content.caption } : {}),
+          ...(content.fileName ? { fileName: content.fileName } : {}),
+          ...(content.ptt ? { ptt: true } : {}),
+        },
+      };
+  if (typeof content.text === "string")
+    return content.mentions?.length
+      ? { extendedTextMessage: { text: content.text } }
+      : { conversation: content.text };
   return {};
 }
 
@@ -89,6 +125,11 @@ export default function makeWASocket() {
     async groupFetchAllParticipating() {
       return {};
     },
+    async readMessages(keys: unknown) {
+      record({ call: "readMessages", keys });
+    },
+    // An @lid sender this fixture has no number for stays unresolved.
+    signalRepository: { lidMapping: { getPNForLID: async () => null } },
     async sendPresenceUpdate(state: string, jid: string) {
       record({ call: "sendPresenceUpdate", state, jid });
     },
@@ -99,21 +140,17 @@ export default function makeWASocket() {
     ) {
       const id = `FAKE-SENT-${++sent}`;
       const message = {
-        key: {
-          remoteJid: jid,
-          id,
-          fromMe: true,
-          // As Baileys builds it: a group send names the sender.
-          ...(jid.endsWith("@g.us") ? { participant: FAKE_OWN_ID } : {}),
-        },
+        key: { remoteJid: jid, id, fromMe: true },
         message: sentMessage(content),
+        // Where Baileys puts it for a group send: beside the key, not in it.
+        ...(jid.endsWith("@g.us") ? { participant: FAKE_OWN_ID } : {}),
         messageTimestamp: Math.floor(Date.now() / 1000),
       };
       record({
         call: "sendMessage",
         jid,
         id,
-        content,
+        content: slim(content),
         // The id of the message this send quotes, when it quotes one.
         ...(options?.quoted?.key?.id ? { quoted: options.quoted.key.id } : {}),
       });

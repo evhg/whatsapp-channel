@@ -29,6 +29,14 @@ export const GROUP = "120363000000000001@g.us";
 export const OTHER_GROUP = "120363000000000002@g.us";
 export const MEMBER = "15550002222@s.whatsapp.net";
 
+/** How many secondaries the primary on this state dir has accepted so far. */
+function secondariesConnected(diagLog: string): number {
+  if (!existsSync(diagLog)) return 0;
+  return (
+    readFileSync(diagLog, "utf8").split("ipc: secondary connected").length - 1
+  );
+}
+
 export type FakeWaServer = Awaited<ReturnType<typeof startFakeWaServer>>;
 
 let nextMessage = 0;
@@ -43,6 +51,8 @@ export function textMessage(over: {
   text: string;
   /** Seconds since the epoch; now by default. */
   ts?: number;
+  /** The sender's self-chosen display name. */
+  pushName?: string;
 }) {
   const chat = over.chat ?? GROUP;
   const fromMe = over.fromMe ?? false;
@@ -57,21 +67,31 @@ export function textMessage(over: {
     },
     message: { conversation: over.text },
     messageTimestamp: over.ts ?? Math.floor(Date.now() / 1000),
-    pushName: fromMe ? "Fixture Owner" : "Fixture Member",
+    pushName: over.pushName ?? (fromMe ? "Fixture Owner" : "Fixture Member"),
   };
 }
 
 /** Spawns the real MCP server against a temp state dir and the fake socket.
- *  Resolves once `initialize` answered and the fake socket is "connected". */
+ *  Resolves once `initialize` answered and the fake socket is "connected".
+ *
+ *  With `secondaryOf` (the `dir` of a server already started here) it spawns
+ *  a second session on that same state dir instead: it finds the lock held,
+ *  becomes a secondary and gets the primary's notifications relayed. Resolves
+ *  once the primary has it connected. `access` is ignored for a secondary. */
 export async function startFakeWaServer(
   access: Record<string, unknown>,
-  options: { env?: Record<string, string> } = {},
+  options: { env?: Record<string, string>; secondaryOf?: string } = {},
 ) {
-  const dir = mkdtempSync(join(tmpdir(), "wa-fake-server-"));
+  const secondary = options.secondaryOf !== undefined;
+  const dir =
+    options.secondaryOf ?? mkdtempSync(join(tmpdir(), "wa-fake-server-"));
   const eventsDir = join(dir, "fake-wa-events");
   const callsLog = join(dir, "fake-wa-calls.jsonl");
   mkdirSync(eventsDir, { recursive: true });
-  writeFileSync(join(dir, "access.json"), JSON.stringify(access));
+  if (!secondary)
+    writeFileSync(join(dir, "access.json"), JSON.stringify(access));
+  const diagLog = join(dir, "diag.log");
+  const secondariesBefore = secondary ? secondariesConnected(diagLog) : 0;
 
   // No WHATSAPP_* setting from the shell that runs the tests may reach the
   // server: each test names every setting it relies on.
@@ -212,7 +232,8 @@ export async function startFakeWaServer(
       ]);
       if (child.exitCode === null) child.kill("SIGKILL");
     }
-    rmSync(dir, { recursive: true, force: true });
+    // The state dir belongs to the primary; it removes it.
+    if (!secondary) rmSync(dir, { recursive: true, force: true });
   }
 
   try {
@@ -227,8 +248,14 @@ export async function startFakeWaServer(
       },
     });
     await until(
-      () => replies.has(1) && stderr.includes("connected as"),
-      "the server to connect to the fake socket",
+      () =>
+        replies.has(1) &&
+        (secondary
+          ? secondariesConnected(diagLog) > secondariesBefore
+          : stderr.includes("connected as")),
+      secondary
+        ? "the primary to accept this session as a secondary"
+        : "the server to connect to the fake socket",
     );
     send({ jsonrpc: "2.0", method: "notifications/initialized" });
   } catch (err) {

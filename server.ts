@@ -134,6 +134,8 @@ import {
   ownerMessagesEnabled,
   ownerMessagesInstructions,
   ownerMessagesNote,
+  sealChannelNotifications,
+  sealChannelParams,
 } from "./lib/owner-messages";
 import { autoTypingEnabled, autoTypingNote } from "./lib/auto-typing";
 import {
@@ -769,6 +771,9 @@ let ipcServer: NetServer | null = null;
 const secondarySockets = new Set<NetSocket>();
 
 function broadcastToSecondaries(method: string, params: unknown): void {
+  // With owner messages on, as on the primary's own copy (see where mcp is
+  // created): no meta value may be able to forge from_owner.
+  if (OWNER_MESSAGES) params = sealChannelParams(method, params);
   const frame = encode({ type: "notify", method, params });
   for (const s of secondarySockets) {
     if (!s.destroyed) s.write(frame);
@@ -3204,6 +3209,9 @@ const mcp = new Server(
     ].join("\n"),
   },
 );
+// from_owner carries authority once owner messages are on, so from here no
+// meta value of any channel notification can forge it (lib/owner-messages.ts).
+if (OWNER_MESSAGES) sealChannelNotifications(mcp);
 
 /** The single chat a permission request is delivered to, and therefore the
  *  only chat that can answer it. access.owner is stamped once (see ownerStamp)
@@ -5252,7 +5260,7 @@ async function handleOwnerTyped(
         storeMessage(msg);
         ensureGroupDir(chatId);
         const tsSec = Number(msg.messageTimestamp ?? 0);
-        const replyCtx = msg.message?.extendedTextMessage?.contextInfo;
+        const replyCtx = content?.extendedTextMessage?.contextInfo;
         const params = ownerMessageNotification({
           chatId,
           messageId: msg.key.id!,
@@ -5892,7 +5900,7 @@ async function handleMessage(msg: WAMessage, backlog = false): Promise<void> {
     text || (media ? `(${media.kind})` : ""),
   );
   if (!contentText && !imagePath && !attachment) {
-    if (AUTO_TYPING && typingRoutable && !typingWasUp) typing.stop(remoteJid);
+    if (typingRoutable && !typingWasUp) typing.stop(remoteJid);
     return;
   }
 
