@@ -184,6 +184,30 @@ Set `WHATSAPP_TYPING_MAX_MINUTES` in `~/.whatsapp-channel/.env` to change the ca
 
 Set `WHATSAPP_AUTO_TYPING=0` to send no "typing…" at all for incoming messages and poll votes: neither the kept-up indicator nor the single update at pickup. Use it when the account is also your own number and you do not want every message in a busy group to show you as typing. The `set_presence` tool still works, so the assistant can show "typing…" when it chooses to, and "recording audio…" still shows while a voice note uploads. Only the exact value `0` turns it off. Any other value leaves typing on, and unless it is `1` or empty the server says so in `diag.log`.
 
+## Reply times
+
+**Off by default.** Set `WHATSAPP_TIMING_LOG=1` (in the environment or `~/.whatsapp-channel/.env`) and the server records how long each answer took, one line per reply, in `~/.whatsapp-channel/timing.jsonl`. Ask the assistant for `status` to see the last 24 hours per chat: how many replies, the usual wait, the slowest, and where the usual wait went.
+
+A line holds ids and numbers only, never message text:
+
+| Field                         | Meaning                                                                                                                                           |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wait_s`                      | Seconds from the server receiving the message to the first part of the reply being handed to WhatsApp.                                            |
+| `to_claude_s`                 | Of that: receiving the message to handing it to Claude (media download and transcription happen here).                                            |
+| `thinking_s`                  | Of that: Claude having the message to Claude calling `reply`. This is the model's time.                                                           |
+| `send_s`                      | Of that: `reply` being called to WhatsApp taking the first part.                                                                                  |
+| `total_s`                     | Receiving the message to the last part of the reply going out.                                                                                    |
+| `messages`                    | How many waiting messages the reply settled. With more than one, `wait_s` counts from the oldest and `wait_newest_s` from the newest.             |
+| `parts`                       | How many WhatsApp messages the reply went out as.                                                                                                 |
+| `phone_lag_s`                 | WhatsApp's own time stamp on the message to this server receiving it, in whole seconds. Rough: it includes any difference between the two clocks. |
+| `chat_id`, `message_id`, `ts` | The chat, the message the wait is counted from, and when the line was written.                                                                    |
+
+- Only the `reply` tool counts as an answer. A reaction or a poll does not.
+- A reply that quotes a waiting message (`reply_to`) settles that message alone; a reply without one settles everything waiting in the chat.
+- Only messages handed to Claude live are timed: not what arrived while the server was offline, and not group talk that did not address Claude.
+- A message still unanswered an hour after Claude got it is dropped from the timing, so one very late answer does not bury the real numbers.
+- Lines are kept for 30 days.
+
 ## Photos & Media
 
 Inbound **photos** are downloaded eagerly to `~/.whatsapp-channel/inbox/` and the local path is included in the notification so the assistant can read it. A media message with no caption is shown in `catch_up` and `unreplied` as `[photo]`, `[voice]`, `[video]` or `[file]` rather than as an empty line.

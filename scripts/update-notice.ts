@@ -59,6 +59,12 @@ if (!isStaticMode()) {
     // Fork versions are "<the original's version they are based on>-evhg.<n>"
     // (docs/fork/HANDOFF.md, section 11).
     {
+      version: "0.34.3-evhg.2",
+      notes: [
+        "WHATSAPP_TIMING_LOG=1 records how long each reply took; status shows the last 24 hours (default off).",
+      ],
+    },
+    {
       version: "0.34.3-evhg.1",
       notes: [
         "WHATSAPP_OWNER_MESSAGES=1 also delivers what you type in an enabled group to Claude (default off).",

@@ -139,6 +139,12 @@ import {
 } from "./lib/owner-messages";
 import { autoTypingEnabled, autoTypingNote } from "./lib/auto-typing";
 import {
+  createReplyTimer,
+  timeChannelNotifications,
+  timingLogNote,
+  timingStatusLines,
+} from "./lib/timing-log";
+import {
   type AgedOut,
   agedOutKey,
   agedOutLine,
@@ -318,6 +324,14 @@ const OWNER_MESSAGES = ownerMessagesEnabled(
 // Default on: WHATSAPP_AUTO_TYPING=0 stops every "typing…" the server sends
 // by itself for an incoming message or vote (lib/auto-typing.ts).
 const AUTO_TYPING = autoTypingEnabled(process.env.WHATSAPP_AUTO_TYPING);
+// Default off: WHATSAPP_TIMING_LOG=1 records how long each reply took
+// (lib/timing-log.ts). Undefined when off, so every use below is `?.`.
+const TIMING_FILE = join(STATE_DIR, "timing.jsonl");
+const replyTimer = createReplyTimer(
+  process.env.WHATSAPP_TIMING_LOG,
+  TIMING_FILE,
+  (message) => logDiag(`${LOG_PREFIX}: ${message}\n`),
+);
 // How long any stored log line lives (why one horizon, and why it is capped:
 // resolveTtlMs in lib/message-view.ts). Read here, not in the lib, so the lib
 // stays pure. TTL_NOTE is logged at startup rather than here - logDiag's own
@@ -1180,6 +1194,7 @@ async function becomePrimary(): Promise<void> {
   for (const note of [
     ownerMessagesNote(process.env.WHATSAPP_OWNER_MESSAGES),
     autoTypingNote(process.env.WHATSAPP_AUTO_TYPING),
+    timingLogNote(process.env.WHATSAPP_TIMING_LOG),
   ])
     if (note) logDiag(`${LOG_PREFIX}: ${note}\n`);
   setInterval(pruneMessageLog, 60 * 60 * 1000).unref();
@@ -3212,6 +3227,8 @@ const mcp = new Server(
 // from_owner carries authority once owner messages are on, so from here no
 // meta value of any channel notification can forge it (lib/owner-messages.ts).
 if (OWNER_MESSAGES) sealChannelNotifications(mcp);
+// A message counts as handed to Claude when its notification goes out.
+if (replyTimer) timeChannelNotifications(mcp, replyTimer);
 
 /** The single chat a permission request is delivered to, and therefore the
  *  only chat that can answer it. access.owner is stamped once (see ownerStamp)
@@ -3925,6 +3942,7 @@ const handleToolCall = async (
             .filter((m) => m.chat_id === chat_id)
             .map((m) => m.id),
         );
+        const timed = replyTimer?.replyStarted(chat_id, reply_to);
 
         let mentionJids = normalizeMentionJids(
           rawMentions.filter((m) => !isAllToken(m)),
@@ -4027,6 +4045,7 @@ const handleToolCall = async (
         let sentText = "";
         let filesSent = 0;
         const noteSent = (id: string, partText: string, sentSoFar: string) => {
+          if (timed) replyTimer?.partSent(timed);
           sentIds.push(id);
           sentText = sentSoFar || outText;
           repliesInFlight.add(id, chat_id, partText);
@@ -4185,6 +4204,7 @@ const handleToolCall = async (
           // Log the outbound reply for catch_up — full original text once, not per chunk
           if (outText) await logReply(outText);
         } finally {
+          if (timed) replyTimer?.replyFinished(timed);
           if (!logged && sentIds.length) await logReply(sentText);
           repliesInFlight.take(sentIds);
         }
@@ -4452,6 +4472,9 @@ const handleToolCall = async (
         } else {
           lines.push("Not connected. Server is starting up or reconnecting.");
         }
+        lines.push(
+          ...timingStatusLines(process.env.WHATSAPP_TIMING_LOG, TIMING_FILE),
+        );
         return { content: [{ type: "text", text: lines.join("\n") }] };
       }
 
@@ -5556,6 +5579,7 @@ async function handleReaction(
 async function handleMessage(msg: WAMessage, backlog = false): Promise<void> {
   if (!msg.message) return;
   if (!msg.key.remoteJid) return;
+  replyTimer?.messageReceived(msg.key.id, msg.messageTimestamp);
   // A poll vote carries no text or media, only an encrypted pick: it gets its
   // own path, ahead of both the hand-reply and the inbound route (neither of
   // which can read it). Before this it fell through to the inbound route and
