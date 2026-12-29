@@ -8,14 +8,17 @@
 // The test and this process share FAKE_WA_DIR:
 //   fake-wa-events/<n>.json  an event the test wants emitted on the socket,
 //                            {event, payload}; emitted in file-name order and
-//                            deleted
+//                            deleted. Buffers survive the trip.
 //   fake-wa-calls.jsonl      one line per call server.ts made on the socket
 //
 // FAKE_WA_ECHO says how the socket reports the server's own sends back, as
 // Baileys does (emitOwnEvents):
 //   append  (default) on the next tick, as an `append` upsert, like Baileys
-//   early   before sendMessage returns, as a `notify` upsert: the worst case,
-//           an echo that reaches the server before it has recorded the id
+//   early   before sendMessage returns, as a `notify` upsert: an echo that
+//           reaches the server before it has recorded the id
+//   late    as early, and sendMessage then returns a full turn of the event
+//           loop later: worse than Baileys ever does, to prove the server
+//           does not depend on winning that race
 //   off     never
 
 import { EventEmitter } from "node:events";
@@ -58,6 +61,14 @@ const version = async () => ({ version: [2, 3000, 1], isLatest: true });
 export const fetchLatestWaWebVersion = version;
 export const fetchLatestBaileysVersion = version;
 
+// A Buffer the test put in an event (a poll vote's sealed payload) crosses
+// the file as {type: "Buffer", data: [...]}; server.ts needs the bytes back.
+function reviveBuffer(_key: string, value: any): unknown {
+  return value && value.type === "Buffer" && Array.isArray(value.data)
+    ? Buffer.from(value.data)
+    : value;
+}
+
 function sentMessage(content: Record<string, any>): Record<string, unknown> {
   if (typeof content.text === "string")
     return { extendedTextMessage: { text: content.text } };
@@ -81,17 +92,36 @@ export default function makeWASocket() {
     async sendPresenceUpdate(state: string, jid: string) {
       record({ call: "sendPresenceUpdate", state, jid });
     },
-    async sendMessage(jid: string, content: Record<string, any>) {
+    async sendMessage(
+      jid: string,
+      content: Record<string, any>,
+      options?: { quoted?: { key?: { id?: string } } },
+    ) {
       const id = `FAKE-SENT-${++sent}`;
       const message = {
-        key: { remoteJid: jid, id, fromMe: true },
+        key: {
+          remoteJid: jid,
+          id,
+          fromMe: true,
+          // As Baileys builds it: a group send names the sender.
+          ...(jid.endsWith("@g.us") ? { participant: FAKE_OWN_ID } : {}),
+        },
         message: sentMessage(content),
         messageTimestamp: Math.floor(Date.now() / 1000),
       };
-      record({ call: "sendMessage", jid, id, content });
-      if (echo === "early")
+      record({
+        call: "sendMessage",
+        jid,
+        id,
+        content,
+        // The id of the message this send quotes, when it quotes one.
+        ...(options?.quoted?.key?.id ? { quoted: options.quoted.key.id } : {}),
+      });
+      if (echo === "early" || echo === "late")
         ev.emit("messages.upsert", { messages: [message], type: "notify" });
-      else if (echo === "append")
+      if (echo === "late")
+        await new Promise((resolve) => setImmediate(resolve));
+      if (echo === "append")
         process.nextTick(() =>
           ev.emit("messages.upsert", { messages: [message], type: "append" }),
         );
@@ -123,7 +153,10 @@ export default function makeWASocket() {
     for (const name of readdirSync(eventsDir).sort()) {
       if (!name.endsWith(".json")) continue;
       const path = join(eventsDir, name);
-      const { event, payload } = JSON.parse(readFileSync(path, "utf8"));
+      const { event, payload } = JSON.parse(
+        readFileSync(path, "utf8"),
+        reviveBuffer,
+      );
       unlinkSync(path);
       ev.emit(event, payload);
     }

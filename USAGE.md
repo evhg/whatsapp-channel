@@ -147,6 +147,19 @@ you have enabled). Anything you send to any other chat is discarded before its t
 read, logged or stored, and the drop itself is not recorded either — the drop path writes no
 diagnostic line and no log line. The one diagnostic line per inbound batch that precedes it masks every number to its last four digits (a group keeps its identifying form; a legacy `<number>-<timestamp>@g.us` group has its creator's number masked) and carries no message id or text; Baileys' own logging (`info`+, or `debug` under `WHATSAPP_DIAG_DEBUG=1`) is not masked by us.
 
+#### Delivering what you type in a group to Claude
+
+**Off by default.** Without it, Claude never hears you in a group: your own messages are only logged, as above. Set `WHATSAPP_OWNER_MESSAGES=1` (in the environment or `~/.whatsapp-channel/.env`) and a message you type yourself in an enabled group is also delivered to Claude, like any other member's, with `from_owner="true"` in its meta. This is for an assistant that runs on your own number and should answer you in the group as it answers everyone else.
+
+- Only groups you have enabled. A direct chat and your note-to-self are never delivered.
+- The group's mention rule applies to you as it does to every member: with `requireMention` on, only a message that matches one of your `mentionPatterns` is delivered. The group's own `allowFrom` list never blocks you.
+- The message is logged as a hand reply exactly as before, and still marks what was waiting in that chat as answered.
+- Messages typed while the server was offline are logged, not delivered. An edit of an earlier message and an answer to a permission request are handled as before.
+- No "typing…", ack reaction or read receipt is sent for your own message. A voice note is delivered as an attachment, not transcribed.
+- `from_owner` is set by the server from WhatsApp's own "sent by this account" flag. Nothing a group member writes can set it.
+
+Two things to know before turning it on. Claude's replies and your own messages come from the same number, so the other members cannot tell them apart unless Claude's instructions make it say so (a prefix, for example). And anything else that sends from your account, such as a second copy of this server or another automation on the same number, looks like you typing and is delivered too. The server never delivers its own sends back to Claude, but it cannot recognise another program's.
+
 `catch_up` **with a `chat` argument** replays the last **5** messages from the other side and the last **5** of your own for that chat, merged in time order, so your own texts never crowd out what the room said. Messages still waiting for a reply take those inbound slots first, so whatever the counts list flagged is what you see - in a mention-gated group the @-mention that raised the count can no longer be pushed out of the window by ordinary chatter. If more are waiting than fit, the header says how many. Pass `limit` to widen both sides together (min 5, max 100) - it is deliberately symmetric, so a run of your own texts never leaves you without the same amount of context behind it, and it widens how many of your own hand-typed messages are replayed as well as theirs. If the name you pass matches more than one chat, you get the matching chats instead of any message text, so nothing is guessed for you - up to 8 of them, a group by its id and a DM by its number masked to the last four digits (a masked handle is accepted back as `chat`; if two rows render identically, the full jid is the way through). Session start (no `chat`) shows none of this - only how many are waiting per chat. In a mention-gated group it also shows what members said without addressing Claude (tagged "not addressed to Claude") - kept for context only, never routed or counted as unreplied; opt a group out of that with `group add <jid> --no-context` ([ACCESS.md](./ACCESS.md#mention-detection)) and nothing unaddressed is stored for it at all. Your own hand-typed text reads in
 full for as long as the line is kept, the same as theirs, so a chat never comes back half-blank.
 How long that is, is the one retention rule for message text: the line stays in
@@ -168,6 +181,8 @@ One record outlives the horizon on purpose: `~/.whatsapp-channel/.aged-out-chats
 On linked device, the chat shows "typing…" while the assistant works on a message from it. The server sends it as soon as an allowed message is picked up and re-sends it every 8 seconds (WhatsApp drops it after about 10), until the assistant replies to that chat or `WHATSAPP_TYPING_MAX_MINUTES` runs out, 10 minutes by default. While `reply` uploads a voice note the chat shows "recording audio…" instead. The `set_presence` tool sets either state, or clears it with `paused`, by hand.
 
 Set `WHATSAPP_TYPING_MAX_MINUTES` in `~/.whatsapp-channel/.env` to change the cap: any number of minutes up to 60 (higher is clamped to 60). `0` turns the kept-up indicator off and leaves only the single "typing…" at pickup that earlier versions sent. A message the assistant never answers keeps "typing…" up until the cap, so keep it short if that happens often.
+
+Set `WHATSAPP_AUTO_TYPING=0` to send no "typing…" at all for incoming messages and poll votes: neither the kept-up indicator nor the single update at pickup. Use it when the account is also your own number and you do not want every message in a busy group to show you as typing. The `set_presence` tool still works, so the assistant can show "typing…" when it chooses to, and "recording audio…" still shows while a voice note uploads. Only the exact value `0` turns it off; anything else is reported in `diag.log` and leaves typing on.
 
 ## Photos & Media
 

@@ -8,6 +8,9 @@
  *
  * Baileys links a device; Cloud API receives signed webhooks for business DMs.
  * /whatsapp-channel:setup selects the connection and configures access.
+ *
+ * Changed in the evhg/whatsapp-channel fork: WHATSAPP_OWNER_MESSAGES and
+ * WHATSAPP_AUTO_TYPING (lib/owner-messages.ts, lib/auto-typing.ts).
  */
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -125,6 +128,14 @@ import {
 import { logContainsId } from "./lib/message-log-probe";
 import { groupGate } from "./lib/group-gate";
 import { ownerStamp, parsePermissionReply } from "./lib/owner";
+import {
+  handleOwnerMessage,
+  ownerMessageNotification,
+  ownerMessagesEnabled,
+  ownerMessagesInstructions,
+  ownerMessagesNote,
+} from "./lib/owner-messages";
+import { autoTypingEnabled, autoTypingNote } from "./lib/auto-typing";
 import {
   type AgedOut,
   agedOutKey,
@@ -296,6 +307,15 @@ const READ_RECEIPTS = readReceiptsEnabled(process.env.WHATSAPP_READ_RECEIPTS);
 // own messages as an inbound message (handleReaction). The rules for which
 // message and what text are in lib/reactions.ts.
 const REACTIONS = reactionsEnabled(process.env.WHATSAPP_REACTIONS);
+// Default off: WHATSAPP_OWNER_MESSAGES=1 also delivers what the owner types
+// in an enabled group to Claude, marked from_owner (handleOwnerTyped; the
+// rules are in lib/owner-messages.ts).
+const OWNER_MESSAGES = ownerMessagesEnabled(
+  process.env.WHATSAPP_OWNER_MESSAGES,
+);
+// Default on: WHATSAPP_AUTO_TYPING=0 stops every "typing…" the server sends
+// by itself for an incoming message or vote (lib/auto-typing.ts).
+const AUTO_TYPING = autoTypingEnabled(process.env.WHATSAPP_AUTO_TYPING);
 // How long any stored log line lives (why one horizon, and why it is capped:
 // resolveTtlMs in lib/message-view.ts). Read here, not in the lib, so the lib
 // stays pure. TTL_NOTE is logged at startup rather than here - logDiag's own
@@ -1152,6 +1172,11 @@ async function becomePrimary(): Promise<void> {
   // mentioned. Empty when the variable was unset or taken as given.
   if (TTL_NOTE) logDiag(`${LOG_PREFIX}: ${TTL_NOTE}\n`);
   if (TYPING_NOTE) logDiag(`${LOG_PREFIX}: ${TYPING_NOTE}\n`);
+  for (const note of [
+    ownerMessagesNote(process.env.WHATSAPP_OWNER_MESSAGES),
+    autoTypingNote(process.env.WHATSAPP_AUTO_TYPING),
+  ])
+    if (note) logDiag(`${LOG_PREFIX}: ${note}\n`);
   setInterval(pruneMessageLog, 60 * 60 * 1000).unref();
   // A promoted secondary loaded sent.jsonl at ITS boot; the primary it is
   // replacing kept appending since. Re-read (pruneMessageLog -> pruneSentLog)
@@ -3156,6 +3181,7 @@ const mcp = new Server(
             'A reaction someone puts on one of your messages arrives as a message starting "[Reaction]", with the emoji in the reaction attribute and the id of your message in reaction_to. Treat it as their answer to that message (a ✅ on a question is a yes). A plain acknowledgement needs no reply. If it says the reaction was to your message before you edited it, or around when you edited it, it is not approval of the current text: check before acting on it.',
           ]
         : []),
+      ...ownerMessagesInstructions(OWNER_MESSAGES),
       "",
       "On session start, call the status tool immediately to check connection state and show the pairing code if the device is not yet paired. Then call the catch_up tool with NO arguments: it returns how many messages are waiting per chat (with an @ where a mention-gated group addressed you) and the open tasks from tasks.md - counts only, no message text and no chat_id. To read or answer one of them, call catch_up again with `chat` set to that name; that view carries the chat_id, which is what reply needs. Do NOT call unreplied to open a session - it returns the full text of everything outstanding, which is what counts-only exists to avoid; it is there for when you actually want that dump. Resume any open tasks.",
       "",
@@ -5196,6 +5222,68 @@ async function logOwnerHandReply(msg: WAMessage): Promise<void> {
   });
 }
 
+// WHATSAPP_OWNER_MESSAGES=1 only. logOwnerHandReply above runs first and
+// unchanged; lib/owner-messages.ts then decides whether the same message
+// also goes to Claude (an enabled group, live, not a replay, the group's
+// mention rule) and guards against handing Claude its own echo. Like
+// logOwnerHandReply this never calls gate(): the owner's own message must
+// not mint a pairing code or count against a pending one.
+async function handleOwnerTyped(
+  msg: WAMessage,
+  backlog: boolean,
+): Promise<void> {
+  const chatId = msg.key.remoteJid!;
+  const content = normalizeMessageContent(msg.message) ?? msg.message;
+  const text = extractText(content);
+  const media = classifyMedia(content);
+  await handleOwnerMessage(
+    { chatId, id: msg.key.id, text, mediaKind: media?.kind, backlog },
+    {
+      logHandReply: () => logOwnerHandReply(msg),
+      alreadyLogged: messageAlreadyLogged,
+      sentByServer: wasSentByServer,
+      access: loadAccess,
+      mentioned: (patterns) =>
+        isMentioned(text, extractMentions(content), patterns),
+      settle: () => new Promise((resolve) => setImmediate(resolve)),
+      deliver: async () => {
+        // For reply_to and download_attachment, and the group's config.md,
+        // as on the inbound route.
+        storeMessage(msg);
+        ensureGroupDir(chatId);
+        const tsSec = Number(msg.messageTimestamp ?? 0);
+        const replyCtx = msg.message?.extendedTextMessage?.contextInfo;
+        const params = ownerMessageNotification({
+          chatId,
+          messageId: msg.key.id!,
+          text,
+          media: media ?? undefined,
+          ts: new Date(tsSec > 0 ? tsSec * 1000 : Date.now()).toISOString(),
+          user: ownerDisplayName(),
+          userId: ownJid || "self",
+          account: ACCOUNT_NAME || undefined,
+          groupName: await resolveGroupName(chatId),
+          groupConfigPath: groupConfigPath(chatId),
+          groupMemoryPath: groupMemoryPath(chatId),
+          replyToId: replyCtx?.stanzaId ?? undefined,
+          replyToSender: replyCtx?.participant ?? undefined,
+        });
+        mcp
+          .notification({
+            method: "notifications/claude/channel",
+            params,
+          })
+          .catch((err) => {
+            logDiag(
+              `${LOG_PREFIX}: failed to deliver owner message to Claude: ${err}\n`,
+            );
+          });
+        broadcastToSecondaries("notifications/claude/channel", params);
+      },
+    },
+  );
+}
+
 // ─── Poll votes ─────────────────────────────────────────────────────────
 
 // Who may have a vote delivered: exactly the chats a message would be
@@ -5350,7 +5438,7 @@ async function handlePollVote(
     });
   broadcastToSecondaries("notifications/claude/channel", notifyParams);
   // A vote is a follow-up for the agent like any inbound message.
-  if (TYPING_LOOP_MS > 0) typing.start(chatJid);
+  if (AUTO_TYPING && TYPING_LOOP_MS > 0) typing.start(chatJid);
 }
 
 // ─── Reactions on the agent's own messages ──────────────────────────────
@@ -5511,6 +5599,7 @@ async function handleMessage(msg: WAMessage, backlog = false): Promise<void> {
       )
     )
       return;
+    if (OWNER_MESSAGES) return handleOwnerTyped(msg, backlog);
     return logOwnerHandReply(msg);
   }
   if (wasSentByServer(msg.key.id)) return;
@@ -5708,7 +5797,7 @@ async function handleMessage(msg: WAMessage, backlog = false): Promise<void> {
   // never delivered or answered (the check after media handling undoes it).
   const typingWasUp = typing.isActive(remoteJid);
   const typingRoutable = !backlog && !!(text || media);
-  if (sock && !backlog) {
+  if (AUTO_TYPING && sock && !backlog) {
     if (typingRoutable && TYPING_LOOP_MS > 0) typing.start(remoteJid);
     else void sock.sendPresenceUpdate("composing", remoteJid).catch(() => {});
   }
@@ -5803,7 +5892,7 @@ async function handleMessage(msg: WAMessage, backlog = false): Promise<void> {
     text || (media ? `(${media.kind})` : ""),
   );
   if (!contentText && !imagePath && !attachment) {
-    if (typingRoutable && !typingWasUp) typing.stop(remoteJid);
+    if (AUTO_TYPING && typingRoutable && !typingWasUp) typing.stop(remoteJid);
     return;
   }
 

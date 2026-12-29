@@ -187,12 +187,14 @@ export async function startFakeWaServer(
    *  The batch is handled in order, so by then the server has finished with
    *  every message before it: what it delivered, logged and sent for them is
    *  complete, and "nothing happened" can be asserted without a sleep.
-   *  Returns the id of the trailing message. */
+   *  Returns the id of the trailing message. The default marker is a plain
+   *  text from MEMBER in GROUP; pass one that the access file under test
+   *  delivers when that one would be dropped (a mention-gated GROUP, say). */
   async function settle(
     messages: unknown[],
     type: "notify" | "append" = "notify",
+    marker = textMessage({ text: "fixture marker" }),
   ): Promise<string> {
-    const marker = textMessage({ text: "fixture marker" });
     upsert([...messages, marker], type);
     await until(
       () => deliveredIds().includes(marker.key.id),
