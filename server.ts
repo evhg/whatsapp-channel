@@ -4249,8 +4249,14 @@ const handleToolCall = async (
         const replyMode = access.replyToMode ?? "first";
         const docThreshold = access.docModeThreshold ?? 0;
         const sentIds: string[] = [];
-        const outText = text
-          ? applyReplyPrefix(text, REPLY_PREFIX)
+        // With a prefix, a blank text beside files is no text at all: no text
+        // message goes out for it (see `text.trim()` below), so the log must
+        // not hold the bare prefix either. Without a prefix this is `text`,
+        // as it always was.
+        const logText =
+          REPLY_PREFIX && files.length && !text.trim() ? "" : text;
+        const outText = logText
+          ? applyReplyPrefix(logText, REPLY_PREFIX)
           : files.length
             ? `(sent ${files.length} file(s))`
             : "";
@@ -4437,7 +4443,7 @@ const handleToolCall = async (
                   // Not outText: for a reply without text that already says
                   // "(sent <all the files> file(s))", and this line must
                   // count the files that really went out so far.
-                  text ? outText : `(sent ${filesSent} file(s))`,
+                  logText ? outText : `(sent ${filesSent} file(s))`,
                 );
             }
           }

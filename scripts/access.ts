@@ -108,19 +108,38 @@ const EMPTY_ACCESS: Access = {
   pending: {},
 };
 
+// evhg fork: the mark of "owner set on purpose" lasts only while that owner
+// is on the allowlist. It is dropped on every read and every write this tool
+// makes, whatever took the owner off the list (`remove`, the review wizard, a
+// hand edit), so that allowing or pairing the same contact again does not
+// quietly make them the owner once more (the `owner` role of
+// WHATSAPP_ROLES=1, and Cloud's permission target). Compared as `status` and
+// `set owner` compare: one person, however the id is written.
+function dropStaleOwnerMark(access: Access): Access {
+  if (access.ownerExplicit !== true) return access;
+  const owner = typeof access.owner === "string" ? access.owner : "";
+  const lidMap = loadLidMap();
+  const ownerKey = contactKeyFor(lidMap, owner);
+  const listed =
+    owner.includes("@") &&
+    access.allowFrom.some((j) => contactKeyFor(lidMap, j) === ownerKey);
+  if (!listed) access.ownerExplicit = undefined;
+  return access;
+}
+
 function load(): Access {
   // A copy: callers mutate what load() hands back.
   if (!existsSync(ACCESS_FILE)) return structuredClone(EMPTY_ACCESS);
   try {
     const parsed = JSON.parse(readFileSync(ACCESS_FILE, "utf8")) as
       Partial<Access> | undefined;
-    return {
+    return dropStaleOwnerMark({
       ...EMPTY_ACCESS,
       ...parsed,
       allowFrom: parsed?.allowFrom ?? [],
       groups: parsed?.groups ?? {},
       pending: parsed?.pending ?? {},
-    };
+    });
   } catch {
     die(`${ACCESS_FILE} is not valid JSON. Fix or delete it, then retry.`);
   }
@@ -136,6 +155,7 @@ function load(): Access {
 // in-session review passes it on the FIRST write of a run and on no other, so
 // one `undo` reverses the whole run rather than only its last command.
 function save(access: Access, opts: { backup?: boolean } = {}): void {
+  dropStaleOwnerMark(access);
   mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
   if (opts.backup && existsSync(ACCESS_FILE)) {
     // tmp + rename like every other write here, and written fresh with mode
@@ -1208,13 +1228,11 @@ switch (command) {
       die(`${jid} is not on the allowlist.`);
     }
     a.allowFrom = a.allowFrom.filter((j) => j !== jid);
-    // evhg fork: removing the contact that `set owner` named takes the mark
-    // of "set on purpose" with it. Otherwise allowing or pairing the same
-    // contact again would quietly make them the owner once more (the
-    // `owner` role of WHATSAPP_ROLES=1, and Cloud's permission target).
-    const wasExplicitOwner = a.owner === jid && a.ownerExplicit === true;
-    if (wasExplicitOwner) a.ownerExplicit = undefined;
+    // evhg fork: save() drops the mark of "owner set on purpose" when this
+    // was that owner; say so.
+    const hadExplicitOwner = a.ownerExplicit === true;
     save(a, { backup: values.backup });
+    const wasExplicitOwner = hadExplicitOwner && a.ownerExplicit !== true;
     const outcome = revokeCachedIdentity(a.allowFrom, jid);
     process.stdout.write(
       `Removed ${jid}.` +

@@ -77,6 +77,50 @@ for (const [name, env] of [
   });
 }
 
+// Round 2 of the review.
+for (const [name, env, prefix] of [
+  ["every setting off", {}, ""],
+  ["the prefix on", { WHATSAPP_REPLY_PREFIX: "AI:" }, "AI: "],
+] as const) {
+  test(`round 2: a reply with text and files that fails half-way keeps its text in the log (${name})`, async () => {
+    const server = await start(access(), env);
+    const result = await server.tool("reply", {
+      chat_id: GROUP,
+      text: "the three reports",
+      files: threeFilesSecondUnreadable(),
+    });
+    expect(result.isError).toBe(true);
+    const out = server.loggedLines().filter((l) => l.direction === "out");
+    expect(out.map((line) => line.text)).toEqual([
+      `${prefix}the three reports`,
+    ]);
+  });
+}
+
+test("round 2: with a prefix, a blank text beside files is logged as the files, not as the bare prefix", async () => {
+  const server = await start(access(), { WHATSAPP_REPLY_PREFIX: "AI:" });
+  const dir = mkdtempSync(join(tmpdir(), "wa-item5-review-"));
+  temps.push(dir);
+  const files = ["a.pdf", "b.pdf"].map((name) => join(dir, name));
+  for (const file of files) writeFileSync(file, "x");
+  await server.tool("reply", { chat_id: GROUP, text: "   ", files });
+  expect(server.sends().map((call) => call.content.caption)).toEqual([
+    "AI:",
+    "AI:",
+  ]);
+  const out = server.loggedLines().filter((l) => l.direction === "out");
+  expect(out.map((line) => line.text)).toEqual(["(sent 2 file(s))"]);
+
+  const failed = await server.tool("reply", {
+    chat_id: GROUP,
+    text: "   ",
+    files: threeFilesSecondUnreadable(),
+  });
+  expect(failed.isError).toBe(true);
+  const after = server.loggedLines().filter((l) => l.direction === "out");
+  expect(after.at(-1).text).toBe("(sent 1 file(s))");
+});
+
 for (const echo of ["early", "late"] as const) {
   test(`finding 2: the echo of the assistant's own reaction is never delivered as the owner's (echo: ${echo})`, async () => {
     const server = await start(access(), {

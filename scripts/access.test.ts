@@ -443,6 +443,51 @@ describe("owner", () => {
     expect(access(dir).ownerExplicit).toBe(true);
   });
 
+  // evhg fork (review of item 5, round 2): whatever path took the owner off
+  // the allowlist, the next write by this tool drops the mark.
+  test("adding back an owner who left the allowlist by a hand edit does not restore the mark", () => {
+    const dir = freshStateDir();
+    const jid = "15550001111@s.whatsapp.net";
+    run(dir, "allow", jid);
+    run(dir, "set", "owner", jid);
+    // The owner off the list with the mark still in the file: what a hand
+    // edit leaves (the review wizard's own write already drops it).
+    const file = join(dir, "access.json");
+    const left = JSON.parse(readFileSync(file, "utf8"));
+    left.allowFrom = [];
+    writeFileSync(file, JSON.stringify(left));
+    expect(access(dir).ownerExplicit).toBe(true);
+    run(dir, "allow", jid);
+    expect(access(dir).allowFrom).toEqual([jid]);
+    expect(access(dir).ownerExplicit).toBeUndefined();
+  });
+
+  test("the owner written as a phone id and allowlisted as an @lid id is one person", () => {
+    const dir = freshStateDir();
+    const phone = "15550001111@s.whatsapp.net";
+    const lid = "277770001111@lid";
+    writeFileSync(join(dir, "lid-map.json"), JSON.stringify({ [lid]: phone }));
+    writeFileSync(
+      join(dir, "access.json"),
+      JSON.stringify({
+        dmPolicy: "allowlist",
+        owner: phone,
+        ownerExplicit: true,
+        allowFrom: [lid],
+        groups: {},
+        pending: {},
+      }),
+    );
+    // Still listed (under the other id): an unrelated write keeps the mark.
+    run(dir, "allow", "15550002222@s.whatsapp.net");
+    expect(access(dir).ownerExplicit).toBe(true);
+    // Removed under the other id: the mark goes, and the tool says so.
+    const removed = run(dir, "remove", lid);
+    expect(removed.code).toBe(0);
+    expect(removed.out).toContain("set owner");
+    expect(access(dir).ownerExplicit).toBeUndefined();
+  });
+
   test("set owner takes an allowlisted jid and refuses a bare number", () => {
     const dir = freshStateDir();
     run(dir, "allow", "886912345678@s.whatsapp.net");

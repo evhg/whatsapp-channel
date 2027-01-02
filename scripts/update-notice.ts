@@ -67,7 +67,7 @@ if (!isStaticMode()) {
         "WHATSAPP_OWNER_ALWAYS=1 lets your own group messages skip mention rules with OWNER_MESSAGES=1.",
         "WHATSAPP_ROLES=1 adds a server-set role (owner/member/unknown) to person messages (default off).",
         "With WHATSAPP_OWNER_MESSAGES=1, a message of yours over 5 minutes old is logged, not delivered.",
-        "`access remove` of the owner you set now undoes `set owner`.",
+        "Taking the owner you set off the allowlist now undoes `set owner`.",
       ],
     },
     {

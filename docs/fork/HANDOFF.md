@@ -260,8 +260,8 @@ Keep this section current. Change a line when the fact changes.
 - The remote `upstream` points at the original. Its `main` was still at the forked
   commit on 29 December 2026.
 - The starting point passes its tests: 935 pass, 7 skipped, 0 fail (Bun 1.5.0).
-- At the tip of the item 5 branch, with the fixes of its review: 1323 pass, 7
-  skipped, 0 fail (1330 tests, 57 files).
+- At the tip of the item 5 branch, with the fixes of both its reviews: 1328
+  pass, 7 skipped, 0 fail (1335 tests, 57 files).
 - The suite now takes about 12 minutes instead of 1.5, because almost every
   new test starts the real server once. Run single files while working and the
   whole suite once before a push.
@@ -559,9 +559,8 @@ mutations were caught. Its six findings, all fixed, each with a test in
    returned. `handleReaction` now looks again after two turns, as the
    owner-message path does. This race is older than item 5.
 3. `access remove` left `ownerExplicit` behind, so adding the same contact
-   again made them owner once more. `remove` now clears the mark when it
-   removes the owner that `set owner` named. This is a four-line change in the
-   original's `scripts/access.ts`, and it also holds for Cloud API mode.
+   again made them owner once more. Fixed in `remove` at first, and more
+   widely after the second review (below).
 4. A message id is chosen by the sender's client and kept `<`, `>` and line
    breaks. While sealing is on (`WHATSAPP_OWNER_MESSAGES=1` or
    `WHATSAPP_ROLES=1`), every meta value now loses those as well as double
@@ -575,6 +574,33 @@ mutations were caught. Its six findings, all fixed, each with a test in
 
 The two mutations that survived (the seal on what is forwarded to another
 session; the check for the assistant's own reaction) now have tests.
+
+Second review, of those fixes, by Gemini Neon on 2 January 2027: "do not merge
+yet". It judged fixes 2, 4, 5 and 6 sound, caught 13 of its 14 mutations, and
+found that every setting off still behaves as the original apart from the two
+intended changes (fixes 2 and 3). Its four findings, all dealt with:
+
+1. The review wizard takes a contact off the allowlist without going through
+   `remove`, so the mark stayed. The rule now sits in one place
+   (`dropStaleOwnerMark` in the original's `scripts/access.ts`): every read
+   and every write of that tool drops `ownerExplicit` when the owner is not on
+   the allowlist. That covers `remove`, the wizard, and a contact added back
+   with the tool after a hand edit. It also holds for Cloud API mode.
+2. `remove` compared the owner with the removed contact letter for letter, so
+   an owner written as a phone id and listed as an `@lid` id kept the mark.
+   The comparison is now the one `status` and `set owner` use.
+3. With a prefix, a reply of blank text and files was logged as the bare
+   prefix. It is logged as the files.
+4. No test covered a reply with text and files that fails half-way. There are
+   two now (settings off, prefix on).
+
+These last fixes were checked by tests that fail without them, and not by a
+third reviewer: two rounds is the limit set for this work.
+
+What is left open: a contact who is taken off and put back by editing
+`access.json` by hand, without the tool ever running in between, keeps the
+mark. The wizard needs a real terminal, so its own path is tested only through
+the shared `save`.
 
 ### Test rig
 
