@@ -139,6 +139,11 @@ import {
 } from "./lib/owner-messages";
 import { autoTypingEnabled, autoTypingNote } from "./lib/auto-typing";
 import {
+  createReplyTimer,
+  timingLogNote,
+  timingStatusLines,
+} from "./lib/timing-log";
+import {
   type AgedOut,
   agedOutKey,
   agedOutLine,
@@ -318,6 +323,14 @@ const OWNER_MESSAGES = ownerMessagesEnabled(
 // Default on: WHATSAPP_AUTO_TYPING=0 stops every "typing…" the server sends
 // by itself for an incoming message or vote (lib/auto-typing.ts).
 const AUTO_TYPING = autoTypingEnabled(process.env.WHATSAPP_AUTO_TYPING);
+// Default off: WHATSAPP_TIMING_LOG=1 records how long each reply took
+// (lib/timing-log.ts). Undefined when off, so every use below is `?.`.
+const TIMING_FILE = join(STATE_DIR, "timing.jsonl");
+const replyTimer = createReplyTimer(
+  process.env.WHATSAPP_TIMING_LOG,
+  TIMING_FILE,
+  (message) => logDiag(`${LOG_PREFIX}: ${message}\n`),
+);
 // How long any stored log line lives (why one horizon, and why it is capped:
 // resolveTtlMs in lib/message-view.ts). Read here, not in the lib, so the lib
 // stays pure. TTL_NOTE is logged at startup rather than here - logDiag's own
@@ -1180,6 +1193,7 @@ async function becomePrimary(): Promise<void> {
   for (const note of [
     ownerMessagesNote(process.env.WHATSAPP_OWNER_MESSAGES),
     autoTypingNote(process.env.WHATSAPP_AUTO_TYPING),
+    timingLogNote(process.env.WHATSAPP_TIMING_LOG),
   ])
     if (note) logDiag(`${LOG_PREFIX}: ${note}\n`);
   setInterval(pruneMessageLog, 60 * 60 * 1000).unref();
@@ -3925,6 +3939,7 @@ const handleToolCall = async (
             .filter((m) => m.chat_id === chat_id)
             .map((m) => m.id),
         );
+        const timed = replyTimer?.replyStarted(chat_id, reply_to);
 
         let mentionJids = normalizeMentionJids(
           rawMentions.filter((m) => !isAllToken(m)),
@@ -4027,6 +4042,7 @@ const handleToolCall = async (
         let sentText = "";
         let filesSent = 0;
         const noteSent = (id: string, partText: string, sentSoFar: string) => {
+          if (timed) replyTimer?.partSent(timed);
           sentIds.push(id);
           sentText = sentSoFar || outText;
           repliesInFlight.add(id, chat_id, partText);
@@ -4064,6 +4080,7 @@ const handleToolCall = async (
           });
         };
         try {
+          if (timed) replyTimer?.sendingStarted(timed);
           const quotedMsg = reply_to
             ? messageProtoStore.get(reply_to)
             : undefined;
@@ -4185,6 +4202,7 @@ const handleToolCall = async (
           // Log the outbound reply for catch_up — full original text once, not per chunk
           if (outText) await logReply(outText);
         } finally {
+          if (timed) replyTimer?.replyFinished(timed);
           if (!logged && sentIds.length) await logReply(sentText);
           repliesInFlight.take(sentIds);
         }
@@ -4452,6 +4470,9 @@ const handleToolCall = async (
         } else {
           lines.push("Not connected. Server is starting up or reconnecting.");
         }
+        lines.push(
+          ...timingStatusLines(process.env.WHATSAPP_TIMING_LOG, TIMING_FILE),
+        );
         return { content: [{ type: "text", text: lines.join("\n") }] };
       }
 
@@ -5206,6 +5227,7 @@ async function logOwnerHandReply(msg: WAMessage): Promise<void> {
   // on: resolveGroupName can take up to 10s, and a group message landing in
   // that window was flipped to replied by a hand reply that never saw it.
   markReplied(chatId);
+  replyTimer?.answeredByHand(chatId);
   const groupName = isGroup ? await resolveGroupName(chatId) : undefined;
 
   persistMessage({
@@ -5287,6 +5309,7 @@ async function handleOwnerTyped(
             );
           });
         broadcastToSecondaries("notifications/claude/channel", params);
+        replyTimer?.handedToClaude(chatId, msg.key.id);
       },
     },
   );
@@ -5556,6 +5579,7 @@ async function handleReaction(
 async function handleMessage(msg: WAMessage, backlog = false): Promise<void> {
   if (!msg.message) return;
   if (!msg.key.remoteJid) return;
+  replyTimer?.messageReceived(msg.key.id, msg.messageTimestamp);
   // A poll vote carries no text or media, only an encrypted pick: it gets its
   // own path, ahead of both the hand-reply and the inbound route (neither of
   // which can read it). Before this it fell through to the inbound route and
@@ -5994,6 +6018,7 @@ async function handleMessage(msg: WAMessage, backlog = false): Promise<void> {
       logDiag(`${LOG_PREFIX}: failed to deliver inbound to Claude: ${err}\n`);
     });
   broadcastToSecondaries("notifications/claude/channel", notifyParams);
+  replyTimer?.handedToClaude(remoteJid, messageId);
   // Handed to the agent: "typing…" stays up (started before media handling)
   // until it replies here (the reply tool stops it) or
   // WHATSAPP_TYPING_MAX_MINUTES runs out.
