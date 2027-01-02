@@ -250,18 +250,21 @@ Read-only. It must not restart anything, print any login file, or copy chat text
 
 Keep this section current. Change a line when the fact changes.
 
-### State on 29 December 2026
+### State on 2 January 2027
 
-- Three branches, each on top of the one before, each with a pull request inside
+- Four branches, each on top of the one before, each with a pull request inside
   the fork (nothing is proposed to the original): `fork/item-1-owner-messages-typing`,
-  `fork/item-2-timing-log`, `fork/item-4-session-routing`. Merge them in that
-  order. `main` is untouched until then.
+  `fork/item-2-timing-log`, `fork/item-4-session-routing`,
+  `fork/item-5-addressing-roles`. Merge them in that order. `main` is untouched
+  until then.
 - The remote `upstream` points at the original. Its `main` was still at the forked
-  commit on this date.
+  commit on 29 December 2026.
 - The starting point passes its tests: 935 pass, 7 skipped, 0 fail (Bun 1.5.0).
-- With items 1, 2 and 4 the suite takes about 7 minutes instead of 1.5, because
-  the new tests start the real server about 150 times. The commit message of each
-  commit on the branch gives the count at that commit.
+- At the tip of the item 5 branch: 1307 pass, 7 skipped, 0 fail (1314 tests, 56
+  files).
+- The suite now takes about 12 minutes instead of 1.5, because almost every
+  new test starts the real server once. Run single files while working and the
+  whole suite once before a push.
 
 ### Item 1: what was built
 
@@ -553,6 +556,9 @@ no account. Items 2 to 6 can be tested the same way.
 - `scripts/linked-device-routing.test.ts` and
   `scripts/linked-device-routing-acceptance.test.ts`: routing, the second one
   written from the specification by Gemini Neon.
+- `scripts/linked-device-item5.test.ts` (the builder's own, Gemini Neon) and
+  `scripts/linked-device-item5-acceptance.test.ts`, written from the
+  specification by Claude Opus 5.6 before the code existed.
 - A test can now put files in the state folder before the server starts
   (`files` in `startFakeWaServer`).
 
