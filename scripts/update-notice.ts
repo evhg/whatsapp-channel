@@ -56,6 +56,15 @@ if (!isStaticMode()) {
   // so skipping several updates still surfaces all of them, not just the
   // latest.
   const CHANGELOG: { version: string; notes: string[] }[] = [
+    // Fork versions are "<the original's version they are based on>-evhg.<n>"
+    // (docs/fork/HANDOFF.md, section 11).
+    {
+      version: "0.34.3-evhg.1",
+      notes: [
+        "WHATSAPP_OWNER_MESSAGES=1 also delivers what you type in an enabled group to Claude (default off).",
+        'WHATSAPP_AUTO_TYPING=0 turns off every automatic "typing…"; set_presence still works.',
+      ],
+    },
     {
       version: "0.34.3",
       notes: [
