@@ -9,8 +9,9 @@
  * Baileys links a device; Cloud API receives signed webhooks for business DMs.
  * /whatsapp-channel:setup selects the connection and configures access.
  *
- * Changed in the evhg/whatsapp-channel fork: WHATSAPP_OWNER_MESSAGES and
- * WHATSAPP_AUTO_TYPING (lib/owner-messages.ts, lib/auto-typing.ts).
+ * Changed in the evhg/whatsapp-channel fork: WHATSAPP_OWNER_MESSAGES,
+ * WHATSAPP_AUTO_TYPING, WHATSAPP_TIMING_LOG, WHATSAPP_SESSION/routes.json,
+ * and item 5 settings (lib/reply-prefix.ts, lib/addressing.ts, lib/roles.ts).
  */
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -154,6 +155,33 @@ import {
   timingLogNote,
   timingStatusLines,
 } from "./lib/timing-log";
+import {
+  applyReplyPrefix,
+  chunkWithPrefix,
+  formatWithPrefix,
+  prefixMediaContent,
+  prefixPollQuestion,
+  replyPrefix,
+  replyPrefixNote,
+} from "./lib/reply-prefix";
+import {
+  extractQuotedId,
+  isAddressed,
+  isLoggedPluginSend,
+  ownerAlwaysEnabled,
+  ownerAlwaysNote,
+  replyAddressesEnabled,
+  replyAddressesNote,
+  tagAddressesEnabled,
+  tagAddressesNote,
+} from "./lib/addressing";
+import {
+  resolveRole,
+  roleMeta,
+  rolesEnabled,
+  rolesInstructions,
+  rolesNote,
+} from "./lib/roles";
 import {
   type AgedOut,
   agedOutKey,
@@ -334,6 +362,18 @@ const OWNER_MESSAGES = ownerMessagesEnabled(
 // Default on: WHATSAPP_AUTO_TYPING=0 stops every "typing…" the server sends
 // by itself for an incoming message or vote (lib/auto-typing.ts).
 const AUTO_TYPING = autoTypingEnabled(process.env.WHATSAPP_AUTO_TYPING);
+// Item 5 settings (all off by default; lib/reply-prefix.ts, lib/addressing.ts,
+// lib/roles.ts).
+const REPLY_PREFIX = replyPrefix(process.env.WHATSAPP_REPLY_PREFIX);
+const REPLY_ADDRESSES = replyAddressesEnabled(
+  process.env.WHATSAPP_REPLY_ADDRESSES,
+);
+const TAG_ADDRESSES = tagAddressesEnabled(process.env.WHATSAPP_TAG_ADDRESSES);
+const OWNER_ALWAYS = ownerAlwaysEnabled(
+  process.env.WHATSAPP_OWNER_ALWAYS,
+  OWNER_MESSAGES,
+);
+const ROLES = rolesEnabled(process.env.WHATSAPP_ROLES);
 // Which chats this session may hear and act in (lib/session-routes.ts).
 // Without WHATSAPP_SESSION and without routes.json: all of them, as before.
 const SESSION = sessionName(SESSION_FROM_ENVIRONMENT);
@@ -823,9 +863,9 @@ const secondarySockets = new Set<NetSocket>();
 const secondarySessions = new Map<NetSocket, string>();
 
 function broadcastToSecondaries(method: string, params: unknown): void {
-  // With owner messages on, as on the primary's own copy (see where mcp is
-  // created): no meta value may be able to forge from_owner.
-  if (OWNER_MESSAGES) params = sealChannelParams(method, params);
+  // With owner messages or roles on, as on the primary's own copy (see where
+  // mcp is created): no meta value may be able to forge from_owner or role.
+  if (OWNER_MESSAGES || ROLES) params = sealChannelParams(method, params);
   const frame = encode({ type: "notify", method, params });
   // Each secondary also filters for itself, but one running the original
   // plugin does not: here it gets only what its session may hear (it gave no
@@ -850,7 +890,7 @@ function broadcastToSecondaries(method: string, params: unknown): void {
 function forwardToOwningSecondary(method: string, params: unknown): void {
   const chatId = notificationChat(method, params);
   if (chatId === undefined || routes.allows(SESSION, chatId)) return;
-  if (OWNER_MESSAGES) params = sealChannelParams(method, params);
+  if (OWNER_MESSAGES || ROLES) params = sealChannelParams(method, params);
   const frame = encode({ type: "notify", method, params });
   for (const s of secondarySockets) {
     if (s.destroyed) continue;
@@ -1267,6 +1307,11 @@ async function becomePrimary(): Promise<void> {
     ownerMessagesNote(process.env.WHATSAPP_OWNER_MESSAGES),
     autoTypingNote(process.env.WHATSAPP_AUTO_TYPING),
     timingLogNote(process.env.WHATSAPP_TIMING_LOG),
+    replyPrefixNote(process.env.WHATSAPP_REPLY_PREFIX),
+    replyAddressesNote(process.env.WHATSAPP_REPLY_ADDRESSES),
+    tagAddressesNote(process.env.WHATSAPP_TAG_ADDRESSES),
+    ownerAlwaysNote(process.env.WHATSAPP_OWNER_ALWAYS, OWNER_MESSAGES),
+    rolesNote(process.env.WHATSAPP_ROLES),
     ...sessionNotes(SESSION_FROM_ENVIRONMENT, process.env.WHATSAPP_SESSION),
   ])
     if (note) logDiag(`${LOG_PREFIX}: ${note}\n`);
@@ -2154,6 +2199,7 @@ function gate(
   text: string,
   mentionedJids: string[],
   mint = true,
+  quotedId?: string,
 ): GateResult {
   const access = loadAccess();
   const pruned = pruneExpired(access);
@@ -2209,33 +2255,56 @@ function gate(
   const result = groupGate(
     policy,
     senderJid,
-    () => isMentioned(text, mentionedJids, access.mentionPatterns),
+    () =>
+      isMentioned(
+        text,
+        mentionedJids,
+        access.mentionPatterns,
+        remoteJid,
+        quotedId,
+      ),
     isAllowedJid,
   );
   return result.action === "deliver" ? { action: "deliver", access } : result;
+}
+
+function isPluginSentMessage(chatId: string, quotedId: string): boolean {
+  if (wasSentByServer(quotedId)) return true;
+  try {
+    if (!existsSync(MESSAGE_LOG)) return false;
+    return isLoggedPluginSend(
+      readFileSync(MESSAGE_LOG, "utf8"),
+      quotedId,
+      chatId,
+      contactKey,
+    );
+  } catch {
+    return false;
+  }
 }
 
 function isMentioned(
   text: string,
   mentionedJids: string[],
   extraPatterns?: string[],
+  chatId?: string,
+  quotedId?: string,
 ): boolean {
-  // Check if our JID is in the mentioned list
-  if (
-    ownJid &&
-    mentionedJids.some((jid) => {
-      const n = jidNormalizedUser(jid);
-      return n === ownJid || resolveToPhone(n) === resolveToPhone(ownJid);
-    })
-  )
-    return true;
-
-  for (const pat of extraPatterns ?? []) {
-    try {
-      if (new RegExp(pat, "i").test(text)) return true;
-    } catch {}
-  }
-  return false;
+  return isAddressed({
+    text,
+    mentionedJids,
+    patterns: extraPatterns,
+    quotedId,
+    tagAddresses: TAG_ADDRESSES,
+    replyAddresses: REPLY_ADDRESSES,
+    isOwnMentioned: (jids) =>
+      Boolean(ownJid) &&
+      jids.some((jid) => {
+        const n = jidNormalizedUser(jid);
+        return n === ownJid || resolveToPhone(n) === resolveToPhone(ownJid);
+      }),
+    isPluginMessage: (id) => isPluginSentMessage(chatId ?? "", id),
+  });
 }
 
 // Sends already started and not yet settled, keyed by senderId — see the loop.
@@ -2519,7 +2588,11 @@ async function sendTracked(
   jid: string,
   content: Parameters<WASocket["sendMessage"]>[1],
 ): Promise<WAMessage | undefined> {
-  const sent = await sock!.sendMessage(jid, content);
+  const out =
+    REPLY_PREFIX && "text" in content && typeof content.text === "string"
+      ? { ...content, text: applyReplyPrefix(content.text, REPLY_PREFIX) }
+      : content;
+  const sent = await sock!.sendMessage(jid, out);
   if (sent?.key) trackSent(sent.key);
   return sent;
 }
@@ -3318,6 +3391,7 @@ const mcp = new Server(
           ]
         : []),
       ...ownerMessagesInstructions(OWNER_MESSAGES),
+      ...rolesInstructions(ROLES),
       "",
       "On session start, call the status tool immediately to check connection state and show the pairing code if the device is not yet paired. Then call the catch_up tool with NO arguments: it returns how many messages are waiting per chat (with an @ where a mention-gated group addressed you) and the open tasks from tasks.md - counts only, no message text and no chat_id. To read or answer one of them, call catch_up again with `chat` set to that name; that view carries the chat_id, which is what reply needs. Do NOT call unreplied to open a session - it returns the full text of everything outstanding, which is what counts-only exists to avoid; it is there for when you actually want that dump. Resume any open tasks.",
       "",
@@ -3340,9 +3414,9 @@ const mcp = new Server(
     ].join("\n"),
   },
 );
-// from_owner carries authority once owner messages are on, so from here no
-// meta value of any channel notification can forge it (lib/owner-messages.ts).
-if (OWNER_MESSAGES) sealChannelNotifications(mcp);
+// from_owner / role carry authority once enabled, so from here no meta value
+// of any channel notification can forge them (lib/owner-messages.ts).
+if (OWNER_MESSAGES || ROLES) sealChannelNotifications(mcp);
 // Claude hears only the chats routed to this session. The primary sends a
 // secondary the chats of its name only (broadcastToSecondaries), and each
 // secondary checks again for itself.
@@ -3545,12 +3619,14 @@ mcp.setNotificationHandler(
     const { request_id, tool_name, description, input_preview } = params;
     const access = loadAccess();
     const preview = formatPermissionPreview(tool_name, input_preview);
-    const text =
+    const text = applyReplyPrefix(
       `\u{1F510} *Permission request* [${request_id}]\n` +
-      `*${tool_name}*: ${description}\n\n` +
-      `${preview}\n\n` +
-      `👍 react or "yes ${request_id}" to allow\n` +
-      `👎 react or "no ${request_id}" to deny`;
+        `*${tool_name}*: ${description}\n\n` +
+        `${preview}\n\n` +
+        `👍 react or "yes ${request_id}" to allow\n` +
+        `👎 react or "no ${request_id}" to deny`,
+      REPLY_PREFIX,
+    );
     const owner = permissionTarget(access);
     if (sock && owner) {
       const sent = await sock.sendMessage(owner, { text }).catch((e) => {
@@ -4159,8 +4235,11 @@ const handleToolCall = async (
         const replyMode = access.replyToMode ?? "first";
         const docThreshold = access.docModeThreshold ?? 0;
         const sentIds: string[] = [];
-        const outText =
-          text || (files.length ? `(sent ${files.length} file(s))` : "");
+        const outText = text
+          ? applyReplyPrefix(text, REPLY_PREFIX)
+          : files.length
+            ? `(sent ${files.length} file(s))`
+            : "";
         // Each part goes into repliesInFlight as it goes out, with its own
         // text: a ✅ on the first part must not quote a question that went
         // out after it. sentText is the whole reply sent so far.
@@ -4218,8 +4297,10 @@ const handleToolCall = async (
             const ext = hasMarkdown ? ".md" : ".txt";
             const docPath = join(INBOX_DIR, `reply-${Date.now()}${ext}`);
             writeFileSync(docPath, text);
-            const preview = markdownToWhatsApp(
+            const preview = formatWithPrefix(
               text.slice(0, 200) + (text.length > 200 ? "…" : ""),
+              REPLY_PREFIX,
+              markdownToWhatsApp,
             );
             const opts = quotedMsg ? { quoted: quotedMsg } : undefined;
             // The preview is the only text message in document mode (the document
@@ -4250,23 +4331,35 @@ const handleToolCall = async (
               trackSent(sent.key);
               if (sent.key.id) noteSent(sent.key.id, preview, preview);
             }
-            const docSent = await sock.sendMessage(chat_id, {
-              document: readFileSync(docPath),
-              fileName: `response${ext}`,
-              mimetype:
-                sock instanceof CloudApiSocket
-                  ? "text/plain"
-                  : hasMarkdown
-                    ? "text/markdown"
-                    : "text/plain",
-            });
+            const docSent = await sock.sendMessage(
+              chat_id,
+              prefixMediaContent(
+                {
+                  document: readFileSync(docPath),
+                  fileName: `response${ext}`,
+                  mimetype:
+                    sock instanceof CloudApiSocket
+                      ? "text/plain"
+                      : hasMarkdown
+                        ? "text/markdown"
+                        : "text/plain",
+                },
+                REPLY_PREFIX,
+              ),
+            );
             if (docSent?.key) {
               trackSent(docSent.key);
-              if (docSent.key.id) noteSent(docSent.key.id, text, text);
+              if (docSent.key.id) noteSent(docSent.key.id, outText, outText);
             }
             rmSync(docPath, { force: true });
-          } else {
-            const chunks = chunk(text, limit, mode);
+          } else if (!REPLY_PREFIX || text.trim() || files.length === 0) {
+            const chunks = chunkWithPrefix(
+              text,
+              limit,
+              mode,
+              REPLY_PREFIX,
+              chunk,
+            );
             // Where the chunk just sent ends in `text` (chunk() only drops
             // newlines between chunks), so a part's text so far is exact.
             let end = 0;
@@ -4278,7 +4371,11 @@ const handleToolCall = async (
                 (replyMode === "all" || i === 0);
               const opts =
                 shouldQuote && quotedMsg ? { quoted: quotedMsg } : undefined;
-              const formatted = markdownToWhatsApp(chunks[i]);
+              const formatted = formatWithPrefix(
+                chunks[i]!,
+                REPLY_PREFIX,
+                markdownToWhatsApp,
+              );
               const sent = await sock.sendMessage(
                 chat_id,
                 mentionContent(formatted, mentionJids, tagAll, allByList),
@@ -4288,14 +4385,21 @@ const handleToolCall = async (
               if (sent?.key) {
                 trackSent(sent.key);
                 if (sent.key.id)
-                  noteSent(sent.key.id, chunks[i]!, text.slice(0, end));
+                  noteSent(
+                    sent.key.id,
+                    applyReplyPrefix(chunks[i]!, REPLY_PREFIX),
+                    applyReplyPrefix(text.slice(0, end), REPLY_PREFIX),
+                  );
               }
             }
           }
 
           // Files as separate messages
           for (const f of files) {
-            const content = fileMessage(f, readFileSync(f), PROVIDER);
+            const content = prefixMediaContent(
+              fileMessage(f, readFileSync(f), PROVIDER),
+              REPLY_PREFIX,
+            );
             // "recording audio…" while a voice note uploads. Cleared in a
             // finally: a failed upload must not leave it up until the cap.
             const voiceNote = "ptt" in content && content.ptt === true;
@@ -4316,7 +4420,7 @@ const handleToolCall = async (
                 noteSent(
                   sent.key.id,
                   `(file: ${basename(f)})`,
-                  text || `(sent ${filesSent} file(s))`,
+                  outText || `(sent ${filesSent} file(s))`,
                 );
             }
           }
@@ -4348,7 +4452,11 @@ const handleToolCall = async (
           );
         const chat_id = String(args.chat_id ?? "");
         assertAllowedChat(chat_id);
-        const spec = pollSpec(args.question, args.options, args.multiple);
+        const spec = pollSpec(
+          prefixPollQuestion(args.question, REPLY_PREFIX),
+          args.options,
+          args.multiple,
+        );
         if (!sock) throw new Error("WhatsApp not connected");
         // Snapshot before the await, same as `reply`: a poll answers what was
         // waiting when it was sent, not what lands while it is in flight.
@@ -4501,14 +4609,15 @@ const handleToolCall = async (
           args.message_id as string,
           true,
         );
+        const editText = applyReplyPrefix(args.text as string, REPLY_PREFIX);
         await sendTracked(args.chat_id as string, {
-          text: args.text as string,
+          text: editText,
           edit: editKey,
         });
         persistEdit(
           args.chat_id as string,
           args.message_id as string,
-          args.text as string,
+          editText,
           Date.now(),
         );
         return {
@@ -5415,6 +5524,7 @@ async function handleOwnerTyped(
   const content = normalizeMessageContent(msg.message) ?? msg.message;
   const text = extractText(content);
   const media = classifyMedia(content);
+  const quotedId = extractQuotedId(content);
   await handleOwnerMessage(
     { chatId, id: msg.key.id, text, mediaKind: media?.kind, backlog },
     {
@@ -5423,7 +5533,8 @@ async function handleOwnerTyped(
       sentByServer: wasSentByServer,
       access: loadAccess,
       mentioned: (patterns) =>
-        isMentioned(text, extractMentions(content), patterns),
+        OWNER_ALWAYS ||
+        isMentioned(text, extractMentions(content), patterns, chatId, quotedId),
       settle: () => new Promise((resolve) => setImmediate(resolve)),
       deliver: async () => {
         // For reply_to and download_attachment, and the group's config.md,
@@ -5447,6 +5558,7 @@ async function handleOwnerTyped(
           replyToId: replyCtx?.stanzaId ?? undefined,
           replyToSender: replyCtx?.participant ?? undefined,
         });
+        if (ROLES) params.meta.role = "owner";
         mcp
           .notification({
             method: "notifications/claude/channel",
@@ -5597,6 +5709,13 @@ async function handlePollVote(
       ts,
       poll_id: pollId,
       option: picked.join(", "),
+      ...roleMeta(ROLES, () =>
+        resolveRole(
+          { senderJid: voterJid, chatId: chatJid, fromMe },
+          loadAccess(),
+          isAllowedJid,
+        ),
+      ),
       ...(ACCOUNT_NAME ? { account: ACCOUNT_NAME } : {}),
       ...(isGroup
         ? {
@@ -5703,6 +5822,13 @@ async function handleReaction(
       ts,
       reaction: emoji,
       reaction_to: targetId,
+      ...roleMeta(ROLES, () =>
+        resolveRole(
+          { senderJid: reactorJid, chatId: chatJid, fromMe },
+          loadAccess(),
+          isAllowedJid,
+        ),
+      ),
       ...(ACCOUNT_NAME ? { account: ACCOUNT_NAME } : {}),
       ...(isGroup
         ? {
@@ -5811,6 +5937,7 @@ async function handleMessage(msg: WAMessage, backlog = false): Promise<void> {
   const normalizedContent = normalizeMessageContent(msg.message) ?? msg.message;
   let text = extractText(normalizedContent);
   const mentionedJids = extractMentions(normalizedContent);
+  const quotedId = extractQuotedId(normalizedContent);
 
   // Store for later use by reply_to and download_attachment
   storeMessage(msg);
@@ -5821,7 +5948,14 @@ async function handleMessage(msg: WAMessage, backlog = false): Promise<void> {
   await ensureLidResolved(senderJid);
 
   // Gate check
-  const result = gate(remoteJid, senderJid, text, mentionedJids, !backlog);
+  const result = gate(
+    remoteJid,
+    senderJid,
+    text,
+    mentionedJids,
+    !backlog,
+    quotedId,
+  );
 
   if (result.action === "drop") {
     // resolveToPhone returns its INPUT when the lid is unmapped, so echoing it
@@ -6119,6 +6253,13 @@ async function handleMessage(msg: WAMessage, backlog = false): Promise<void> {
       user_id: senderJid,
       user_phone: senderPhone,
       ts: new Date(timestamp * 1000).toISOString(),
+      ...roleMeta(ROLES, () =>
+        resolveRole(
+          { senderJid, chatId: remoteJid, fromMe: false },
+          access,
+          isAllowedJid,
+        ),
+      ),
       ...(ACCOUNT_NAME ? { account: ACCOUNT_NAME } : {}),
       ...(isGroup
         ? {
