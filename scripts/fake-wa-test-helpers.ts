@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export const pause = (ms: number) =>
   new Promise((resolve) => setTimeout(resolve, ms));
@@ -80,7 +80,13 @@ export function textMessage(over: {
  *  once the primary has it connected. `access` is ignored for a secondary. */
 export async function startFakeWaServer(
   access: Record<string, unknown>,
-  options: { env?: Record<string, string>; secondaryOf?: string } = {},
+  options: {
+    env?: Record<string, string>;
+    secondaryOf?: string;
+    /** Files to put in the state dir before the server starts, by their
+     *  path inside it (a primary only). */
+    files?: Record<string, string>;
+  } = {},
 ) {
   const secondary = options.secondaryOf !== undefined;
   const dir =
@@ -88,8 +94,13 @@ export async function startFakeWaServer(
   const eventsDir = join(dir, "fake-wa-events");
   const callsLog = join(dir, "fake-wa-calls.jsonl");
   mkdirSync(eventsDir, { recursive: true });
-  if (!secondary)
+  if (!secondary) {
     writeFileSync(join(dir, "access.json"), JSON.stringify(access));
+    for (const [path, content] of Object.entries(options.files ?? {})) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), content);
+    }
+  }
   const diagLog = join(dir, "diag.log");
   const secondariesBefore = secondary ? secondariesConnected(diagLog) : 0;
 

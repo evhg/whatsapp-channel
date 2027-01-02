@@ -122,8 +122,22 @@ export default function makeWASocket() {
     ev,
     user: { id: FAKE_OWN_ID, lid: FAKE_OWN_LID, name: "Fixture Owner" },
     authState: { keys: { get: async () => ({}), set: async () => {} } },
+    // FAKE_WA_GROUPS: the ids of the groups the account is in, separated by
+    // commas. None by default.
     async groupFetchAllParticipating() {
-      return {};
+      return Object.fromEntries(
+        (process.env.FAKE_WA_GROUPS ?? "")
+          .split(",")
+          .filter(Boolean)
+          .map((id) => [
+            id,
+            {
+              id,
+              subject: `Fixture Group ${id.slice(0, 18)}`,
+              participants: [],
+            },
+          ]),
+      );
     },
     async readMessages(keys: unknown) {
       record({ call: "readMessages", keys });

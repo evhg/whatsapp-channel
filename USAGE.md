@@ -201,6 +201,7 @@ A line holds ids and numbers only, never message text:
 | `parts`                       | How many WhatsApp messages the reply went out as.                                                                                                 |
 | `phone_lag_s`                 | WhatsApp's own time stamp on the message to this server receiving it, in whole seconds. Rough: it includes any difference between the two clocks. |
 | `chat_id`, `message_id`, `ts` | The chat, the message the wait is counted from, and when the line was written.                                                                    |
+| `session`                     | The name of the session that replied (see "One chat, one session"). Left out for a session without a name.                                        |
 
 - Only the `reply` tool counts as an answer. A reaction or a poll does not.
 - Only a message counts as waiting. A reaction, a poll vote, `/new` and a scheduled task are not timed.
@@ -208,6 +209,8 @@ A line holds ids and numbers only, never message text:
 - A reply that quotes a waiting message (`reply_to`) settles that message alone; a reply without one settles everything waiting in the chat.
 - Only messages handed to Claude live are timed: not what arrived while the server was offline, and not group talk that did not address Claude.
 - A message still unanswered an hour after Claude got it is dropped from the timing, so one very late answer does not bury the real numbers.
+- With routing, a message for a session that is not running is counted from the moment the server had it, so `thinking_s` then includes the time until that session started and answered.
+- With routing, `status` shows a session the times of its own chats only.
 - Lines are kept for 30 days.
 
 ## Photos & Media
@@ -318,7 +321,7 @@ WhatsApp allows only **one real connection per auth state** - a protocol limit, 
 
 **Both terminals stay usable.** The first process to start becomes the primary and holds the real WhatsApp connection. Every later process becomes a secondary: it relays its tool calls (`reply`, `react`, etc.) to the primary over a local, same-machine, token-authenticated channel, and re-emits the primary's inbound-message notifications as its own. From inside Claude Code both terminals behave the same - send, react, and receive all work in either one.
 
-**Every inbound message reaches every terminal, and each one can reply independently.** An inbound message is delivered to the primary's own Claude Code session AND broadcast to every connected secondary's session - each is a live Claude instance that may act on it. This means one WhatsApp message can produce two (or more, with more terminals) independent replies if more than one session decides to respond. This is a deliberate tradeoff for keeping every terminal fully usable rather than picking one "active" terminal; if you only want one terminal actually replying, treat the others as read-only for that purpose.
+**Every inbound message reaches every terminal, and each one can reply independently** (unless you route chats to sessions: see "One chat, one session" below). An inbound message is delivered to the primary's own Claude Code session AND broadcast to every connected secondary's session - each is a live Claude instance that may act on it. This means one WhatsApp message can produce two (or more, with more terminals) independent replies if more than one session decides to respond. This is a deliberate tradeoff for keeping every terminal fully usable rather than picking one "active" terminal; if you only want one terminal actually replying, treat the others as read-only for that purpose.
 
 **If the primary closes, the other one takes over automatically.** A clean exit (`/exit`, Ctrl+C, the terminal closing normally) hands off within a few seconds. A hard-killed process (crash, force-quit) is only caught by the existing 15-second parent-liveness check, so that takeover can take up to ~30-40 seconds. No manual restart needed either way - the secondary keeps retrying in the background and promotes itself the moment it wins.
 
@@ -331,6 +334,55 @@ If something still seems stuck (most likely after killing a terminal outside Cla
 ```sh
 pkill -f "whatsapp.*server"
 ```
+
+## One chat, one session
+
+By default every session attached to the account hears every message and may answer it (see "Session conflicts" above), so two open sessions can both reply to the same message. Routing gives each chat to exactly one session.
+
+**1. Name a session.** Start it with `WHATSAPP_SESSION` set in its own environment, for example:
+
+```bash
+WHATSAPP_SESSION=kitchen claude --dangerously-load-development-channels plugin:whatsapp-channel@whatsapp-claude-plugin
+```
+
+A name is letters, digits, `-` and `_`, at most 32. Do not put `WHATSAPP_SESSION` in `~/.whatsapp-channel/.env`: that file is shared by every session, so it would give them all the same name, and the server ignores it there.
+
+**2. Say which chat belongs to which session,** in `~/.whatsapp-channel/routes.json`:
+
+```json
+{
+  "routes": {
+    "120363000000000001@g.us": "kitchen",
+    "120363000000000002@g.us": "garden",
+    "*": "home"
+  }
+}
+```
+
+The key is the `chat_id` Claude sees for the chat. The optional `"*"` entry is the session for every chat that is not listed. The file is read again whenever it changes: no restart. Nothing but `"routes"` may stand at the top of the file.
+
+Write the whole `chat_id`, with the part after the `@`: a bare phone number matches no chat. WhatsApp writes one direct chat in several ways (`15550001111@s.whatsapp.net`, the same with a device number, or an `@lid` id). A route for one of them holds for all of them, the same way the allowlist does.
+
+**The rule.** A session may hear a chat and act in it only if the chat is routed to that session's name. A chat that is not listed, with no `"*"` entry, belongs to the sessions that have no name. So:
+
+- A named session deals only with its own chats. It gets no messages from any other chat, does not see them in `unreplied`, `catch_up`, `wait_for_messages`, `list_groups` or the group and reply-time lines of `status`, and its `reply`, `react`, `download_attachment` and other tools refuse to act there. A message id from another session's chat is refused too, whatever chat it is passed with.
+- A session without a name deals only with unrouted chats, and is refused in a routed one the same way.
+- With no `routes.json` and no named session, nothing changes: every session hears everything.
+
+Things to know:
+
+- **Nobody attached.** If a chat is routed to a name that no running session has, its messages are kept in the log and wait. The session sees them in `catch_up` when it starts. Ask any session for `status`: it lists the attached sessions, the routes, and any name that nobody has.
+- **A mistake in the file.** If `routes.json` stops being readable while sessions are running, the last version that could be read stays in force, and `status` says so. If it is unreadable when the sessions start, no session hears or may act in any chat until it is fixed.
+- **Two sessions with the same name** both hear that name's chats and can both answer. `status` warns about it.
+- **Scheduled tasks** (`## Cron Jobs` in a group's `config.md`) run in the session their group belongs to, once: with two sessions of that name, in one of them. If no session of that name is running at that minute, the task does not run and is not made up later. Without routing they run in the primary's session, as before.
+- **`/new`** goes to the session the chat belongs to, the same way.
+- **The server's own notices** ("connected", a pairing code, a change of role) are about no chat and reach the session they are sent to whatever its name.
+- **A session on a version without routing** attaches without a name, so it gets the unrouted chats only. The other way round is not covered: if the session that holds the connection runs a version without routing, nothing is restricted. After an update, restart every session.
+- **A session started while `routes.json` is broken** hears nothing until the file is fixed, but its tools still work in its chats through the session that holds the connection, which kept the last readable version.
+- **One direct chat listed twice** under two of its ids, for two sessions, belongs to both. List a chat once.
+- **Still shared by every session:** the list of routes, the number of allowed contacts and the pending pairing codes in `status`, the count of chats with messages too old to list in `catch_up`, and the open-task list (`tasks.md`).
+- **What the server sends by itself** is not a session's and is not restricted: permission prompts, the automatic ack reaction, read receipts, "typing…". Those still happen for a chat whose session is not running.
+- **Not a security wall.** Every session on the machine runs as the same user and can read the same files. Routing keeps sessions from answering in each other's chats; it does not hide one chat's log from a session that goes looking in the files.
 
 ## Statusline (optional)
 
