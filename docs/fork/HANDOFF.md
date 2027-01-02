@@ -260,8 +260,8 @@ Keep this section current. Change a line when the fact changes.
 - The remote `upstream` points at the original. Its `main` was still at the forked
   commit on 29 December 2026.
 - The starting point passes its tests: 935 pass, 7 skipped, 0 fail (Bun 1.5.0).
-- At the tip of the item 5 branch: 1307 pass, 7 skipped, 0 fail (1314 tests, 56
-  files).
+- At the tip of the item 5 branch, with the fixes of its review: 1323 pass, 7
+  skipped, 0 fail (1330 tests, 57 files).
 - The suite now takes about 12 minutes instead of 1.5, because almost every
   new test starts the real server once. Run single files while working and the
   whole suite once before a push.
