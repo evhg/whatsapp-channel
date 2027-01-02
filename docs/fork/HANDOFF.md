@@ -107,10 +107,11 @@ Each item needs tests and must leave `bun test` passing.
    incoming message goes to every attached session (see "primary" and "secondary" in
    `USAGE.md`). Each chat can now be given to one named session only. This is the
    main feature for the dozen-uses goal.
-5. **Permissions enforced in code.** Today "only the owner may do X" is an
-   instruction to Claude, and a clever message in the group could talk around it.
-   Add a per-sender permission level that the code attaches to each message and that
-   group members cannot fake.
+5. **Permissions enforced in code.** Built on 2 January 2027 (section 11, Item 5).
+   Today "only the owner may do X" is an instruction to Claude, and a clever
+   message in the group could talk around it. `WHATSAPP_ROLES=1` attaches a
+   server-decided, unforgeable `role` (`owner` / `member` / `unknown`) to every
+   person's message from the sender's id.
 6. **Fixed commands answered by code,** without waking Claude, for predictable
    requests.
 7. **Self-updating watcher.** When the connection stays down: pull the latest
@@ -127,16 +128,17 @@ Each item needs tests and must leave `bun test` passing.
 These came out of comparing this fork with the owner's first plan for a listener
 (a private note, not in this repository). All are generic.
 
-9. **Reply prefix in code.** Every message the assistant sends starts with a chosen
-   text, set once, so members can tell it from the account holder. Today that is an
-   instruction to Claude, which can be forgotten.
-10. **A reply to one of the assistant's own messages counts as addressed** in a
-    group that only wakes Claude on trigger words. Today it does not.
+9. **Reply prefix in code.** Built on 2 January 2027 (section 11, Item 5:
+   `WHATSAPP_REPLY_PREFIX`). Every outgoing text message (and captionable file)
+   starts with the configured prefix without doubling.
+10. **A reply to one of the assistant's own messages counts as addressed.** Built
+    on 2 January 2027 (section 11, Item 5: `WHATSAPP_REPLY_ADDRESSES=1`).
 11. **Option: a tag of the account holder does not count as addressing the
-    assistant.** On a personal number the tag is meant for the person.
+    assistant.** Built on 2 January 2027 (section 11, Item 5:
+    `WHATSAPP_TAG_ADDRESSES=0`).
 12. **Option: the account holder's own messages skip the trigger-word rule.**
-    Item 1 made them follow it (section 11, decision 1). The owner's first plan
-    said everything the account holder writes is heard.
+    Built on 2 January 2027 (section 11, Item 5: `WHATSAPP_OWNER_ALWAYS=1`,
+    together with `WHATSAPP_OWNER_MESSAGES=1`).
 13. **Watchdog limits as settings.** The "unanswered for 10 minutes" check and the
     6 and 12 hour silence limits are fixed numbers in `scripts/watchdog.sh`. A
     listener that stays silent on purpose needs them changed, without hand edits.
@@ -248,18 +250,21 @@ Read-only. It must not restart anything, print any login file, or copy chat text
 
 Keep this section current. Change a line when the fact changes.
 
-### State on 29 December 2026
+### State on 2 January 2027
 
-- Three branches, each on top of the one before, each with a pull request inside
+- Four branches, each on top of the one before, each with a pull request inside
   the fork (nothing is proposed to the original): `fork/item-1-owner-messages-typing`,
-  `fork/item-2-timing-log`, `fork/item-4-session-routing`. Merge them in that
-  order. `main` is untouched until then.
+  `fork/item-2-timing-log`, `fork/item-4-session-routing`,
+  `fork/item-5-addressing-roles`. Merge them in that order. `main` is untouched
+  until then.
 - The remote `upstream` points at the original. Its `main` was still at the forked
-  commit on this date.
+  commit on 29 December 2026.
 - The starting point passes its tests: 935 pass, 7 skipped, 0 fail (Bun 1.5.0).
-- With items 1, 2 and 4 the suite takes about 7 minutes instead of 1.5, because
-  the new tests start the real server about 150 times. The commit message of each
-  commit on the branch gives the count at that commit.
+- At the tip of the item 5 branch, with the fixes of both its reviews: 1328
+  pass, 7 skipped, 0 fail (1335 tests, 57 files).
+- The suite now takes about 12 minutes instead of 1.5, because almost every
+  new test starts the real server once. Run single files while working and the
+  whole suite once before a push.
 
 ### Item 1: what was built
 
@@ -471,6 +476,132 @@ a session started while `routes.json` is broken can act but not hear; a primary
 on a version without routing restricts nothing; one direct chat listed under
 two of its ids for two sessions belongs to both.
 
+### Item 5: reply prefix, group addressing, and sender roles (all off by default)
+
+| Setting                       | Effect                                                                                                     | Default |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------- | ------- |
+| `WHATSAPP_REPLY_PREFIX=<txt>` | Prepends `<txt> ` to every outgoing text (and `<txt>` caption to captionable files), never doubled         | Off     |
+| `WHATSAPP_REPLY_ADDRESSES=1`  | Quoting a message the plugin sent counts as addressing it in a `requireMention` group                      | Off     |
+| `WHATSAPP_TAG_ADDRESSES=0`    | An `@`-mention of the linked account no longer counts as addressing it (`mentionPatterns` and S2 still do) | Tags on |
+| `WHATSAPP_OWNER_ALWAYS=1`     | With `WHATSAPP_OWNER_MESSAGES=1`, owner-typed messages in enabled groups bypass `requireMention`           | Off     |
+| `WHATSAPP_ROLES=1`            | Attaches `meta.role` (`owner` / `member` / `unknown`) from sender id, enables meta sealing + instructions  | Off     |
+
+Code: `lib/reply-prefix.ts`, `lib/addressing.ts`, `lib/roles.ts`. `USAGE.md`,
+"Running an assistant on your own number", documents all five in plain English.
+
+Decisions, each of which the owner can reverse:
+
+1. **Prefix matching is literal and case-sensitive, and the prefix must stand
+   alone.** A text counts as already prefixed only when the prefix is the whole
+   text or is followed by white space, so with the prefix `AI` a reply that
+   begins with `AIRPORT` still gets the prefix. Markdown formatting runs on the
+   body only so a prefix containing formatting characters is never mangled or
+   doubled.
+2. **File-only replies with a prefix skip sending a blank text chunk.** When
+   `WHATSAPP_REPLY_PREFIX` is set and `reply` is called with empty/blank `text`
+   and `files`, the server sends only the file messages (with the prefix as
+   caption on images, videos and documents, and untouched audio/voice notes)
+   rather than emitting an extra bare prefix text message. When the prefix is
+   unset, original behaviour is untouched.
+3. **Chunking reserves `prefix.length + 1` characters per part.** If a message
+   already begins with the prefix and still exceeds `textChunkLimit`, the leading
+   prefix is stripped before splitting and re-applied per part so the prefix is
+   never cut in half across chunks.
+4. **S2 checks `sent.jsonl` first, then same-chat outgoing non-owner lines in
+   `messages.jsonl`.** Fast O(1) hit for the last 24 hours, falling back to
+   `messages.jsonl` (including multi-part `parts` maps) for older assistant
+   messages, while rejecting inbound messages, owner hand-typed (`by: "owner"`)
+   lines, and other chats' log lines.
+5. **S5 uses `isAllowedJid` for `owner` and `member` matching.** Phone JIDs,
+   device-suffixed JIDs, `@c.us` and mapped `@lid` ids resolve to one person.
+   `fromMe` messages (owner-typed texts, reactions, poll votes) always get
+   `owner`. Another contact gets `owner` only when `access.json` names them as
+   owner on purpose (`ownerExplicit: true`, which `access set owner` writes)
+   and they are still on `allowFrom`. The owner the server stamps by itself on
+   connect (the first allowlisted contact on an older install) stays a
+   `member`, and an owner removed from the allowlist keeps nothing: the same
+   rule permission prompts follow. A member listed only in another group's `allowFrom` is `unknown` in
+   this group. Anti-forgery sealing (`sealChannelNotifications` /
+   `sealChannelParams`) activates whenever `WHATSAPP_OWNER_MESSAGES=1` OR
+   `WHATSAPP_ROLES=1`.
+6. **Access gate invariant preserved.** Who is allowed (`allowFrom`, group
+   policy, pairing, session routing) is unchanged; S2–S4 only decide whether an
+   allowed message in a configured group counts as addressed.
+
+Known gaps:
+
+- `catch_up`, `unreplied` and `wait_for_messages` do not show a role (out of
+  scope in this version).
+- `sent.jsonl` stores only `{ id, ts }` (no `chat_id`), so within the 24-hour
+  `sent.jsonl` window S2 matches any plugin-sent message id; past 24 hours the
+  `messages.jsonl` fallback matches the same chat only.
+- If `textChunkLimit` is set smaller than or equal to `prefix.length + 1`, no
+  part can hold both the prefix and a character of text within the limit. The
+  text then gets half of the limit a part, and each part goes over the limit
+  by the prefix. The prefix itself is at most 40 characters.
+- `send_template` (Cloud API) is not prefixed: its text is approved by Meta.
+- A reply sent as a document is prefixed in its preview and caption; the
+  file's own contents are not marked.
+
+### Review of item 5
+
+Reviewed by Claude Opus 5.6 on 2 January 2027 (the code was built by Gemini
+Neon): "do not merge yet". It found no way for a group member to get `owner`
+or to wake the assistant where they are not allowed, and 33 of its 35
+mutations were caught. Its six findings, all fixed, each with a test in
+`scripts/linked-device-item5-review.test.ts` that fails without the fix:
+
+1. With every setting off, a file reply that failed half-way was logged as if
+   all its files had gone out (a changed line in `reply`). Back to the
+   original's count.
+2. The echo of the assistant's own reaction could be delivered as the owner
+   reacting, with role `owner`, when the echo arrived before the send had
+   returned. `handleReaction` now looks again after two turns, as the
+   owner-message path does. This race is older than item 5.
+3. `access remove` left `ownerExplicit` behind, so adding the same contact
+   again made them owner once more. Fixed in `remove` at first, and more
+   widely after the second review (below).
+4. A message id is chosen by the sender's client and kept `<`, `>` and line
+   breaks. While sealing is on (`WHATSAPP_OWNER_MESSAGES=1` or
+   `WHATSAPP_ROLES=1`), every meta value now loses those as well as double
+   quotes (`sealMetaValue`). An id changed that way no longer matches its
+   message, so `reply_to` with it fails: the safe side.
+5. An owner-typed message that arrived hours late in a live batch was
+   delivered. One older than five minutes is now logged and not delivered
+   (`ownerMessageStale`), whatever batch it came in.
+6. A prefix longer than the chunk limit sent one message per letter. See the
+   known gaps above for the rule now.
+
+The two mutations that survived (the seal on what is forwarded to another
+session; the check for the assistant's own reaction) now have tests.
+
+Second review, of those fixes, by Gemini Neon on 2 January 2027: "do not merge
+yet". It judged fixes 2, 4, 5 and 6 sound, caught 13 of its 14 mutations, and
+found that every setting off still behaves as the original apart from the two
+intended changes (fixes 2 and 3). Its four findings, all dealt with:
+
+1. The review wizard takes a contact off the allowlist without going through
+   `remove`, so the mark stayed. The rule now sits in one place
+   (`dropStaleOwnerMark` in the original's `scripts/access.ts`): every read
+   and every write of that tool drops `ownerExplicit` when the owner is not on
+   the allowlist. That covers `remove`, the wizard, and a contact added back
+   with the tool after a hand edit. It also holds for Cloud API mode.
+2. `remove` compared the owner with the removed contact letter for letter, so
+   an owner written as a phone id and listed as an `@lid` id kept the mark.
+   The comparison is now the one `status` and `set owner` use.
+3. With a prefix, a reply of blank text and files was logged as the bare
+   prefix. It is logged as the files.
+4. No test covered a reply with text and files that fails half-way. There are
+   two now (settings off, prefix on).
+
+These last fixes were checked by tests that fail without them, and not by a
+third reviewer: two rounds is the limit set for this work.
+
+What is left open: a contact who is taken off and put back by editing
+`access.json` by hand, without the tool ever running in between, keeps the
+mark. The wizard needs a real terminal, so its own path is tested only through
+the shared `save`.
+
 ### Test rig
 
 `scripts/fake-wa-test-helpers.ts` starts the real `server.ts` with the WhatsApp
@@ -488,6 +619,9 @@ no account. Items 2 to 6 can be tested the same way.
 - `scripts/linked-device-routing.test.ts` and
   `scripts/linked-device-routing-acceptance.test.ts`: routing, the second one
   written from the specification by Gemini Neon.
+- `scripts/linked-device-item5.test.ts` (the builder's own, Gemini Neon) and
+  `scripts/linked-device-item5-acceptance.test.ts`, written from the
+  specification by Claude Opus 5.6 before the code existed.
 - A test can now put files in the state folder before the server starts
   (`files` in `startFakeWaServer`).
 
