@@ -105,6 +105,20 @@ export function ownerVerdict(
   return gated.action === "deliver" ? "deliver" : "no-mention";
 }
 
+/** How old an owner-typed message may be and still count as live. */
+export const OWNER_LIVE_MAX_AGE_MS = 5 * 60_000;
+
+/** True when the message's own time says it is not live any more. A message
+ *  without a usable time is not called stale here: the "append" rule
+ *  (isOfflineBacklog in server.ts) already treats that case. */
+export function ownerMessageStale(
+  tsMs: number | undefined,
+  nowMs: number,
+): boolean {
+  if (tsMs === undefined || !Number.isFinite(tsMs) || tsMs <= 0) return false;
+  return nowMs - tsMs > OWNER_LIVE_MAX_AGE_MS;
+}
+
 export interface OwnerMessageDeps {
   /** The path every owner-typed message took before this setting existed
    *  (logOwnerHandReply). Runs first, always, and unchanged. */
@@ -219,7 +233,19 @@ export function ownerMessageNotification(m: OwnerNotificationInput): {
 // from_owner does. So while it is on, every meta value of every channel
 // notification loses its double quotes on the way out, whoever built it.
 
-/** `params` with every double quote in a meta value replaced. The content
+/** One meta value, made safe to stand inside an attribute: no double quote
+ *  (it would end the attribute), no angle bracket (it would read as the end
+ *  of the tag or the start of a new one) and no line break. A message id is
+ *  chosen by the sender's client and is not cleaned anywhere else. */
+export function sealMetaValue(value: string): string {
+  return value
+    .replace(/"/g, "'")
+    .replace(/</g, "\u2039")
+    .replace(/>/g, "\u203a")
+    .replace(/[\r\n\u2028\u2029]+/g, " ");
+}
+
+/** `params` with every meta value passed through sealMetaValue. The content
  *  (the tag's body, not an attribute) is left as it is. Anything that is not
  *  a channel notification's `{content, meta}` comes back untouched. */
 export function sealChannelParams(method: string, params: unknown): unknown {
@@ -229,7 +255,7 @@ export function sealChannelParams(method: string, params: unknown): unknown {
   if (!meta || typeof meta !== "object") return params;
   const sealed: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(meta))
-    sealed[key] = typeof value === "string" ? value.replace(/"/g, "'") : value;
+    sealed[key] = typeof value === "string" ? sealMetaValue(value) : value;
   return { ...params, meta: sealed };
 }
 

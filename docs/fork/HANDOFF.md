@@ -536,8 +536,45 @@ Known gaps:
   `sent.jsonl` window S2 matches any plugin-sent message id; past 24 hours the
   `messages.jsonl` fallback matches the same chat only.
 - If `textChunkLimit` is set smaller than or equal to `prefix.length + 1`, no
-  chunk can fit both the prefix and a character of body within the limit; the
-  body chunk size floors at 1 to avoid stalling.
+  part can hold both the prefix and a character of text within the limit. The
+  text then gets half of the limit a part, and each part goes over the limit
+  by the prefix. The prefix itself is at most 40 characters.
+- `send_template` (Cloud API) is not prefixed: its text is approved by Meta.
+- A reply sent as a document is prefixed in its preview and caption; the
+  file's own contents are not marked.
+
+### Review of item 5
+
+Reviewed by Claude Opus 5.6 on 2 January 2027 (the code was built by Gemini
+Neon): "do not merge yet". It found no way for a group member to get `owner`
+or to wake the assistant where they are not allowed, and 33 of its 35
+mutations were caught. Its six findings, all fixed, each with a test in
+`scripts/linked-device-item5-review.test.ts` that fails without the fix:
+
+1. With every setting off, a file reply that failed half-way was logged as if
+   all its files had gone out (a changed line in `reply`). Back to the
+   original's count.
+2. The echo of the assistant's own reaction could be delivered as the owner
+   reacting, with role `owner`, when the echo arrived before the send had
+   returned. `handleReaction` now looks again after two turns, as the
+   owner-message path does. This race is older than item 5.
+3. `access remove` left `ownerExplicit` behind, so adding the same contact
+   again made them owner once more. `remove` now clears the mark when it
+   removes the owner that `set owner` named. This is a four-line change in the
+   original's `scripts/access.ts`, and it also holds for Cloud API mode.
+4. A message id is chosen by the sender's client and kept `<`, `>` and line
+   breaks. While sealing is on (`WHATSAPP_OWNER_MESSAGES=1` or
+   `WHATSAPP_ROLES=1`), every meta value now loses those as well as double
+   quotes (`sealMetaValue`). An id changed that way no longer matches its
+   message, so `reply_to` with it fails: the safe side.
+5. An owner-typed message that arrived hours late in a live batch was
+   delivered. One older than five minutes is now logged and not delivered
+   (`ownerMessageStale`), whatever batch it came in.
+6. A prefix longer than the chunk limit sent one message per letter. See the
+   known gaps above for the rule now.
+
+The two mutations that survived (the seal on what is forwarded to another
+session; the check for the assistant's own reaction) now have tests.
 
 ### Test rig
 

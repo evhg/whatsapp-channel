@@ -52,6 +52,15 @@ describe("replyPrefix and replyPrefixNote", () => {
     expect(replyPrefix("  [Bot]  ")).toBe("[Bot]");
   });
 
+  test("a prefix longer than 40 characters is refused, and the note says so", () => {
+    expect(replyPrefix("A".repeat(40))).toBe("A".repeat(40));
+    expect(replyPrefix("A".repeat(41))).toBe("");
+    const note = replyPrefixNote("A".repeat(41));
+    expect(note).toContain("WHATSAPP_REPLY_PREFIX");
+    expect(note).toContain("ignored");
+    expect(note).not.toContain("AAAA");
+  });
+
   test("startup note is undefined when unset/blank, names the var when set", () => {
     expect(replyPrefixNote(undefined)).toBeUndefined();
     expect(replyPrefixNote("")).toBeUndefined();
@@ -117,6 +126,32 @@ describe("formatWithPrefix", () => {
       "**AI:** *hi*",
     );
     expect(formatWithPrefix("  AI: **hi**", "AI:", bold)).toBe("  AI: *hi*");
+  });
+});
+
+describe("chunkWithPrefix with a limit the prefix nearly fills", () => {
+  test("no room at all: the text gets half of the limit, not one letter a message", () => {
+    const prefix = "Assistant of Fixture:"; // 21 characters, limit 20
+    const parts = chunkWithPrefix(
+      "abcdefghijklmnopqrstuvwxyz",
+      20,
+      "length",
+      prefix,
+      splitText,
+    );
+    expect(parts).toEqual(["abcdefghij", "klmnopqrst", "uvwxyz"]);
+  });
+
+  test("an ordinary limit is unchanged: every part fits with its prefix", () => {
+    const parts = chunkWithPrefix(
+      "x".repeat(100),
+      30,
+      "length",
+      "AI:",
+      splitText,
+    );
+    for (const part of parts) expect(part.length + 4).toBeLessThanOrEqual(30);
+    expect(parts.join("")).toBe("x".repeat(100));
   });
 });
 

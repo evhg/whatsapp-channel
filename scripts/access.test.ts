@@ -423,6 +423,26 @@ describe("policy", () => {
 // points - a wrong value is otherwise silent, with the agent waiting on
 // approvals nobody receives.
 describe("owner", () => {
+  // evhg fork (review of item 5, finding 3).
+  test("removing the owner you set undoes the choice, so adding them back does not restore it", () => {
+    const dir = freshStateDir();
+    const jid = "15550001111@s.whatsapp.net";
+    run(dir, "allow", jid);
+    run(dir, "allow", "15550002222@s.whatsapp.net");
+    run(dir, "set", "owner", jid);
+    expect(access(dir).ownerExplicit).toBe(true);
+    const removed = run(dir, "remove", jid);
+    expect(removed.code).toBe(0);
+    expect(removed.out).toContain("set owner");
+    expect(access(dir).ownerExplicit).toBeUndefined();
+    run(dir, "allow", jid);
+    expect(access(dir).ownerExplicit).toBeUndefined();
+    // Removing somebody else leaves the choice alone.
+    run(dir, "set", "owner", jid);
+    run(dir, "remove", "15550002222@s.whatsapp.net");
+    expect(access(dir).ownerExplicit).toBe(true);
+  });
+
   test("set owner takes an allowlisted jid and refuses a bare number", () => {
     const dir = freshStateDir();
     run(dir, "allow", "886912345678@s.whatsapp.net");

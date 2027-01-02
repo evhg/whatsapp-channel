@@ -1208,9 +1208,22 @@ switch (command) {
       die(`${jid} is not on the allowlist.`);
     }
     a.allowFrom = a.allowFrom.filter((j) => j !== jid);
+    // evhg fork: removing the contact that `set owner` named takes the mark
+    // of "set on purpose" with it. Otherwise allowing or pairing the same
+    // contact again would quietly make them the owner once more (the
+    // `owner` role of WHATSAPP_ROLES=1, and Cloud's permission target).
+    const wasExplicitOwner = a.owner === jid && a.ownerExplicit === true;
+    if (wasExplicitOwner) a.ownerExplicit = undefined;
     save(a, { backup: values.backup });
     const outcome = revokeCachedIdentity(a.allowFrom, jid);
-    process.stdout.write(`Removed ${jid}.` + CACHE_NOTE[outcome] + "\n");
+    process.stdout.write(
+      `Removed ${jid}.` +
+        CACHE_NOTE[outcome] +
+        (wasExplicitOwner
+          ? " They were the owner you set: that is undone. Run `set owner` again if you add them back."
+          : "") +
+        "\n",
+    );
     break;
   }
   case "forget": {

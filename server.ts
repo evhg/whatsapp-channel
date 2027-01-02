@@ -132,6 +132,7 @@ import { ownerStamp, parsePermissionReply } from "./lib/owner";
 import {
   handleOwnerMessage,
   ownerMessageNotification,
+  ownerMessageStale,
   ownerMessagesEnabled,
   ownerMessagesInstructions,
   ownerMessagesNote,
@@ -4433,7 +4434,10 @@ const handleToolCall = async (
                 noteSent(
                   sent.key.id,
                   `(file: ${basename(f)})`,
-                  outText || `(sent ${filesSent} file(s))`,
+                  // Not outText: for a reply without text that already says
+                  // "(sent <all the files> file(s))", and this line must
+                  // count the files that really went out so far.
+                  text ? outText : `(sent ${filesSent} file(s))`,
                 );
             }
           }
@@ -5539,7 +5543,17 @@ async function handleOwnerTyped(
   const media = classifyMedia(content);
   const quotedId = extractQuotedId(content);
   await handleOwnerMessage(
-    { chatId, id: msg.key.id, text, mediaKind: media?.kind, backlog },
+    {
+      chatId,
+      id: msg.key.id,
+      text,
+      mediaKind: media?.kind,
+      // "append" is not the only way an old message arrives: one that comes
+      // in a "notify" batch hours late is just as little a live instruction.
+      backlog:
+        backlog ||
+        ownerMessageStale(toEpochMs(msg.messageTimestamp), Date.now()),
+    },
     {
       logHandReply: () => logOwnerHandReply(msg),
       alreadyLogged: messageAlreadyLogged,
@@ -5785,6 +5799,17 @@ async function handleReaction(
     : jidNormalizedUser(isGroup ? (msg.key.participant ?? "") : chatJid);
   if (!reactorJid) return;
   if (!fromMe) await ensureLidResolved(reactorJid);
+  else {
+    // The echo of the server's own reaction is fromMe too, and it can arrive
+    // before sendMessage has returned and the id is recorded. Delivered, it
+    // would read as the owner reacting (and carry role "owner"). So wait a
+    // turn and look again, as handleOwnerMessage does for text.
+    // Two turns: the first can come before the turn in which sendMessage
+    // returns, when both were queued in the same one.
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    if (wasSentByServer(msg.key.id)) return;
+  }
   if (!pollVoteAllowed(chatJid, reactorJid, fromMe)) return;
   const timestamp = Number(msg.messageTimestamp ?? 0);
   // The log and repliesInFlight are read together, with no await between:

@@ -8,9 +8,15 @@
 // the parsing, deduplication, chunking, markdown-safe formatting, and media
 // caption rules live here where they are unit-testable on their own.
 
-/** Trimmed prefix, or "" when unset / blank (off). */
+/** A prefix is a short label. Past this length the setting is refused (off):
+ *  every part of every message would carry it. */
+export const REPLY_PREFIX_MAX = 40;
+
+/** Trimmed prefix, or "" when unset, blank or longer than REPLY_PREFIX_MAX
+ *  (off). */
 export function replyPrefix(raw: string | undefined): string {
-  return (raw ?? "").trim();
+  const prefix = (raw ?? "").trim();
+  return prefix.length > REPLY_PREFIX_MAX ? "" : prefix;
 }
 
 /** One line for diag.log / stderr when the variable is set; undefined when
@@ -18,6 +24,8 @@ export function replyPrefix(raw: string | undefined): string {
 export function replyPrefixNote(raw: string | undefined): string | undefined {
   if (raw === undefined || raw.trim() === "") return undefined;
   const prefix = replyPrefix(raw);
+  if (!prefix)
+    return `WHATSAPP_REPLY_PREFIX is longer than ${REPLY_PREFIX_MAX} characters and is ignored; outgoing messages are not prefixed`;
   return `WHATSAPP_REPLY_PREFIX=${JSON.stringify(prefix)}: outgoing messages are prefixed with "${prefix}"`;
 }
 
@@ -72,7 +80,12 @@ export function chunkWithPrefix(
 ): string[] {
   if (!prefix) return split(text, limit, mode);
   if (hasReplyPrefix(text, prefix) && text.length <= limit) return [text];
-  const bodyLimit = Math.max(1, limit - prefix.length - 1);
+  // The limit counts the prefix too, so the text gets what is left. When
+  // nothing is left (a limit no larger than the prefix and its space), the
+  // limit cannot hold at all: the text then gets half of it, and each part
+  // goes over by the prefix. The other choice was one message per letter.
+  const room = limit - prefix.length - 1;
+  const bodyLimit = room >= 1 ? room : Math.max(1, Math.ceil(limit / 2));
   if (hasReplyPrefix(text, prefix)) {
     // Strip the leading prefix (and one following space if present) before
     // chunking so a long prefix can never be split mid-token across chunks.
