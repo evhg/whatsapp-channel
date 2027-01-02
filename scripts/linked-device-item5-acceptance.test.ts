@@ -455,6 +455,18 @@ test("S1: the prefix is sent exactly as set, and the text after it is formatted 
   ]);
 });
 
+test("S1: a word that merely begins with the prefix still gets the prefix", async () => {
+  const server = await start(openAccess(), { WHATSAPP_REPLY_PREFIX: "AI" });
+  await replyIds(server, { chat_id: GROUP, text: "AIRPORT is closed" });
+  await replyIds(server, { chat_id: GROUP, text: "AI is the prefix" });
+  await replyIds(server, { chat_id: GROUP, text: "AI" });
+  expect(server.sends().map((call) => call.content.text)).toEqual([
+    "AI AIRPORT is closed",
+    "AI is the prefix",
+    "AI",
+  ]);
+});
+
 test("S1: a text that already begins with the prefix is not marked twice", async () => {
   const server = await start(openAccess(), PREFIX);
   const [id] = await replyIds(server, { chat_id: GROUP, text: "hello" });
@@ -1202,11 +1214,13 @@ for (const value of [undefined, "0", "true", ""]) {
 
 const ROLES = { WHATSAPP_ROLES: "1" };
 
-// `owner` is named explicitly in every test: without it the server itself
-// stamps the first allowFrom entry as owner when it connects.
+// `owner` is named in every test and marked as set on purpose
+// (`ownerExplicit`, what `access set owner` writes): an owner the server
+// stamped by itself when it connected earns no role.
 const rolesAccess = (over: Record<string, unknown> = {}) => ({
   dmPolicy: "allowlist",
   owner: HUMAN,
+  ownerExplicit: true,
   allowFrom: [HUMAN, MEMBER],
   groups: {
     [GROUP]: { requireMention: false, allowFrom: [] },
@@ -1256,6 +1270,44 @@ test("S5: owner, member and unknown follow from the sender's id, in groups and i
     "DM-OWNER": "owner",
     "DM-MEMBER": "member",
   });
+});
+
+test("S5: an owner the server stamped by itself is a member, not the owner", async () => {
+  // No owner in the file: on connect the server stamps the first allowlisted
+  // contact. That person did nothing to earn more than a member gets.
+  const server = await start(
+    rolesAccess({ owner: undefined, ownerExplicit: undefined }),
+    ROLES,
+  );
+  await server.settle([
+    textMessage({ id: "G-FIRST", from: HUMAN, text: "hello" }),
+    textMessage({ id: "DM-FIRST", chat: HUMAN, text: "hello" }),
+  ]);
+  expect(roleOf(server, "G-FIRST")).toBe("member");
+  expect(roleOf(server, "DM-FIRST")).toBe("member");
+  const saved = JSON.parse(
+    readFileSync(join(server.dir, "access.json"), "utf8"),
+  );
+  expect(saved.owner).toBe(HUMAN);
+  expect(saved.ownerExplicit).toBeUndefined();
+});
+
+test("S5: an owner named without the mark of `access set owner` is a member", async () => {
+  const server = await start(rolesAccess({ ownerExplicit: undefined }), ROLES);
+  await server.settle([
+    textMessage({ id: "G-NAMED", from: HUMAN, text: "hello" }),
+  ]);
+  expect(roleOf(server, "G-NAMED")).toBe("member");
+});
+
+test("S5: an owner taken off the allowed list is no longer the owner", async () => {
+  const server = await start(rolesAccess({ allowFrom: [MEMBER] }), ROLES);
+  await server.settle([
+    textMessage({ id: "G-REMOVED", from: HUMAN, text: "hello" }),
+    textMessage({ id: "G-MEMBER", from: MEMBER, text: "hello" }),
+  ]);
+  expect(roleOf(server, "G-REMOVED")).toBe("unknown");
+  expect(roleOf(server, "G-MEMBER")).toBe("member");
 });
 
 test("S5: a person is the same person however their id is written", async () => {

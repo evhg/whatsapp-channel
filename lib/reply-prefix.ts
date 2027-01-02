@@ -21,14 +21,19 @@ export function replyPrefixNote(raw: string | undefined): string | undefined {
   return `WHATSAPP_REPLY_PREFIX=${JSON.stringify(prefix)}: outgoing messages are prefixed with "${prefix}"`;
 }
 
-/** True when `text` already begins with `prefix`, ignoring leading whitespace. */
+/** True when `text` already begins with `prefix`, ignoring leading whitespace.
+ *  The prefix must be the whole text or be followed by white space: with the
+ *  prefix "AI", "AIRPORT closed" is not prefixed, and "AI hello" is. */
 export function hasReplyPrefix(text: string, prefix: string): boolean {
   if (!prefix) return false;
-  return text.trimStart().startsWith(prefix);
+  const body = text.trimStart();
+  if (!body.startsWith(prefix)) return false;
+  const next = body.slice(prefix.length);
+  return next === "" || /^\s/.test(next);
 }
 
 /** Prepends `prefix` + one space unless `prefix` is off or `text` already
- *  begins with `prefix` (ignoring leading whitespace). Empty / whitespace-only
+ *  begins with `prefix` as a word of its own (see hasReplyPrefix). Empty / whitespace-only
  *  text gets `prefix` alone so there is no trailing space. */
 export function applyReplyPrefix(text: string, prefix: string): string {
   if (!prefix) return text;

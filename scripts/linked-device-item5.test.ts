@@ -680,6 +680,7 @@ test("S5: roles on text/media, owner via fromMe and access.owner (including @lid
     {
       dmPolicy: "allowlist",
       owner: OWNER_2,
+      ownerExplicit: true,
       allowFrom: [OWN_JID, OWNER_2, MEMBER],
       groups: {
         [GROUP]: { requireMention: false, allowFrom: [] },

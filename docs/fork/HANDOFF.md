@@ -488,10 +488,12 @@ Code: `lib/reply-prefix.ts`, `lib/addressing.ts`, `lib/roles.ts`. `USAGE.md`,
 
 Decisions, each of which the owner can reverse:
 
-1. **Prefix matching is literal and case-sensitive (`trimStart().startsWith(prefix)`).**
-   Avoids doubling for any prefix shape (words, brackets, emoji) without guessing
-   word boundaries. Markdown formatting runs on the body only so a prefix
-   containing formatting characters is never mangled or doubled.
+1. **Prefix matching is literal and case-sensitive, and the prefix must stand
+   alone.** A text counts as already prefixed only when the prefix is the whole
+   text or is followed by white space, so with the prefix `AI` a reply that
+   begins with `AIRPORT` still gets the prefix. Markdown formatting runs on the
+   body only so a prefix containing formatting characters is never mangled or
+   doubled.
 2. **File-only replies with a prefix skip sending a blank text chunk.** When
    `WHATSAPP_REPLY_PREFIX` is set and `reply` is called with empty/blank `text`
    and `files`, the server sends only the file messages (with the prefix as
@@ -510,7 +512,12 @@ Decisions, each of which the owner can reverse:
 5. **S5 uses `isAllowedJid` for `owner` and `member` matching.** Phone JIDs,
    device-suffixed JIDs, `@c.us` and mapped `@lid` ids resolve to one person.
    `fromMe` messages (owner-typed texts, reactions, poll votes) always get
-   `owner`. A member listed only in another group's `allowFrom` is `unknown` in
+   `owner`. Another contact gets `owner` only when `access.json` names them as
+   owner on purpose (`ownerExplicit: true`, which `access set owner` writes)
+   and they are still on `allowFrom`. The owner the server stamps by itself on
+   connect (the first allowlisted contact on an older install) stays a
+   `member`, and an owner removed from the allowlist keeps nothing: the same
+   rule permission prompts follow. A member listed only in another group's `allowFrom` is `unknown` in
    this group. Anti-forgery sealing (`sealChannelNotifications` /
    `sealChannelParams`) activates whenever `WHATSAPP_OWNER_MESSAGES=1` OR
    `WHATSAPP_ROLES=1`.

@@ -55,6 +55,7 @@ describe("WHATSAPP_ROLES parsing, note, and instructions", () => {
 describe("resolveRole", () => {
   const access: RoleAccess = {
     owner: OWNER,
+    ownerExplicit: true,
     allowFrom: [OWNER, MEMBER],
     groups: {
       [GROUP]: { allowFrom: [GROUP_MEMBER] },
@@ -117,11 +118,52 @@ describe("resolveRole", () => {
     ).toBe("unknown");
   });
 
+  test("an owner the server stamped by itself is a member, not the owner", () => {
+    for (const ownerExplicit of [undefined, false]) {
+      const stamped = { ...access, ownerExplicit };
+      expect(
+        resolveRole({ senderJid: OWNER, chatId: GROUP }, stamped, isAllowed),
+      ).toBe("member");
+      expect(
+        resolveRole(
+          { senderJid: OWNER_LID, chatId: OWNER },
+          stamped,
+          isAllowed,
+        ),
+      ).toBe("member");
+    }
+  });
+
+  test("an explicit owner taken off the allowlist is no longer the owner", () => {
+    const removed = { ...access, allowFrom: [MEMBER] };
+    expect(
+      resolveRole({ senderJid: OWNER, chatId: GROUP }, removed, isAllowed),
+    ).toBe("unknown");
+    // Listed for one group only: a member there, still not the owner.
+    const groupOnly = {
+      ...removed,
+      groups: { [GROUP]: { allowFrom: [OWNER] } },
+    };
+    expect(
+      resolveRole({ senderJid: OWNER, chatId: GROUP }, groupOnly, isAllowed),
+    ).toBe("member");
+  });
+
+  test("the linked account's own messages are the owner's without an explicit owner", () => {
+    expect(
+      resolveRole(
+        { senderJid: OWNER, chatId: GROUP, fromMe: true },
+        { ...access, ownerExplicit: undefined, allowFrom: [] },
+        isAllowed,
+      ),
+    ).toBe("owner");
+  });
+
   test("empty access.owner matches nobody", () => {
     expect(
       resolveRole(
         { senderJid: "", chatId: GROUP },
-        { owner: "", allowFrom: [], groups: {} },
+        { owner: "", ownerExplicit: true, allowFrom: [""], groups: {} },
         isAllowed,
       ),
     ).toBe("unknown");

@@ -79,7 +79,16 @@ describe("hasReplyPrefix and applyReplyPrefix", () => {
     expect(applyReplyPrefix("AI: hello", "AI:")).toBe("AI: hello");
     expect(applyReplyPrefix("  \tAI: hello", "AI:")).toBe("  \tAI: hello");
     expect(applyReplyPrefix("AI:", "AI:")).toBe("AI:");
-    expect(applyReplyPrefix("AI:hello", "AI:")).toBe("AI:hello");
+    expect(applyReplyPrefix("AI:\nhello", "AI:")).toBe("AI:\nhello");
+  });
+
+  test("a word that merely begins with the prefix is not the prefix", () => {
+    expect(hasReplyPrefix("AIRPORT closed", "AI")).toBe(false);
+    expect(applyReplyPrefix("AIRPORT closed", "AI")).toBe("AI AIRPORT closed");
+    expect(applyReplyPrefix("AI:hello", "AI:")).toBe("AI: AI:hello");
+    expect(hasReplyPrefix("AI hello", "AI")).toBe(true);
+    expect(hasReplyPrefix("AI", "AI")).toBe(true);
+    expect(hasReplyPrefix("  AI\thello", "AI")).toBe(true);
   });
 
   test("case-sensitive prefix match", () => {

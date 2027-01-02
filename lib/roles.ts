@@ -10,6 +10,10 @@ export type SenderRole = "owner" | "member" | "unknown";
 
 export interface RoleAccess {
   owner?: string;
+  /** True only when the owner was set on purpose (`access set owner`). The
+   *  server also stamps an owner by itself on connect; that one is not
+   *  explicit and earns no role. */
+  ownerExplicit?: boolean;
   allowFrom: string[];
   groups: Record<string, { allowFrom?: string[] }>;
 }
@@ -37,14 +41,26 @@ export function rolesInstructions(enabled: boolean): string[] {
 
 /** Decides a sender's role from their id and access.json, using the same
  *  identity comparator (`isAllowed`) as the allowlist so phone and @lid forms
- *  of one person match. */
+ *  of one person match.
+ *
+ *  `owner` in access.json gives the role only when it was set on purpose
+ *  (`ownerExplicit`) and that contact is still on the allowlist. The server
+ *  stamps the first allowlisted contact as owner by itself when it connects,
+ *  and a role that can unlock more than a member gets must not fall to
+ *  whoever happened to be first. A removed contact keeps nothing, the same
+ *  rule permission prompts follow. */
 export function resolveRole(
   sender: { senderJid: string; chatId: string; fromMe?: boolean },
   access: RoleAccess,
   isAllowed: (jid: string, allowList: string[]) => boolean,
 ): SenderRole {
   if (sender.fromMe) return "owner";
-  if (access.owner && isAllowed(sender.senderJid, [access.owner])) {
+  if (
+    access.owner &&
+    access.ownerExplicit === true &&
+    isAllowed(access.owner, access.allowFrom) &&
+    isAllowed(sender.senderJid, [access.owner])
+  ) {
     return "owner";
   }
   if (isAllowed(sender.senderJid, access.allowFrom)) return "member";
