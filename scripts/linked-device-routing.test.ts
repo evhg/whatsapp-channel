@@ -288,6 +288,49 @@ test("routing: a direct chat whose @lid id the primary learns later still reache
   expect(textOf(refused)).toContain('belongs to the session "kitchen"');
 });
 
+// Found in the second family's review: a secondary that takes over as the
+// primary kept the id map it read at its own start.
+test("routing: a secondary that becomes the primary knows the ids the old primary learned", async () => {
+  primary = await startFakeWaServer(
+    { ...access(), allowFrom: [MEMBER] },
+    { files: routesFile({ [MEMBER]: "kitchen" }) },
+  );
+  secondary = await startFakeWaServer({}, { secondaryOf: primary.dir });
+  const p = primary;
+  const s = secondary;
+  const LID = "777000111@lid";
+  p.emit("lid-mapping.update", { lid: LID, pn: MEMBER });
+  // For the kitchen, which is not attached: it waits in the log.
+  p.upsert([
+    textMessage({ id: "LID-1", chat: LID, text: "for the kitchen only" }),
+    textMessage({ id: "U-1", chat: OTHER_GROUP, text: "for the rest" }),
+  ]);
+  await p.until(() => p.deliveredIds().includes("U-1"));
+  expect(p.loggedLines().map((line) => line.id)).toContain("LID-1");
+
+  // The primary dies; the unnamed secondary takes over.
+  const connections = () =>
+    readFileSync(join(p.dir, "diag.log"), "utf8").split("connected as").length -
+    1;
+  const before = connections();
+  const pid = Number(
+    readFileSync(join(p.dir, ".server.lock"), "utf8").split("\n")[0],
+  );
+  process.kill(pid, "SIGKILL");
+  await s.until(() => connections() > before, "the secondary to take over");
+
+  const waiting = textOf(await s.tool("unreplied"));
+  expect(waiting).toContain("for the rest");
+  expect(waiting).not.toContain("for the kitchen only");
+  const refused = await s.tool("reply", { chat_id: LID, text: "x" });
+  expect(refused.isError).toBe(true);
+  expect(textOf(refused)).toContain('belongs to the session "kitchen"');
+  // Stopped here: together with the dead primary it is too slow for the
+  // hook that runs after each test.
+  await s.close();
+  secondary = undefined;
+}, 30_000);
+
 test("routing: a message id does not open another session's chat", async () => {
   const { primary: p, secondary: s } = await kitchenPair();
   await oneInEach(p, s);

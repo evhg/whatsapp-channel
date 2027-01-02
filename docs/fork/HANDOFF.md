@@ -451,8 +451,8 @@ so these last changes were checked by the author only:
 
 - A secondary read `lid-map.json` once, at start. A routed direct chat that
   arrived under an `@lid` id the primary learned later reached no session. A
-  secondary now reads the file again when it changed (`freshLidMap`, for
-  routing only; the allowlist check is untouched).
+  secondary now reads the file again when it changed (`freshLidMap`). The
+  allowlist reads the same map, so a secondary's allowlist is fresher too.
 - A `reply` refused before it sent anything (a file that is not there, say)
   left its chat counted as "being replied to" for good, so later hand replies
   were ignored by the timing. The count now starts where the send starts.
@@ -460,6 +460,16 @@ so these last changes were checked by the author only:
   without one, the empty id included. Such ids now match only themselves.
 - `mark_read` also checks the message's own chat (hardening; no way through was
   shown).
+
+On 2 January 2027 the other model family (Claude Opus 5.6) reviewed the access
+check as the second reviewer. It found no other way around the rule in any tool
+or delivery path, and one defect: a secondary that takes over as the primary
+kept the id map it had read at its own start, so a routed direct chat could
+count as unrouted there. Fixed (`becomePrimary` reads the file again), with a
+test. Three small cases it found are written down in `USAGE.md` and not fixed:
+a session started while `routes.json` is broken can act but not hear; a primary
+on a version without routing restricts nothing; one direct chat listed under
+two of its ids for two sessions belongs to both.
 
 ### Test rig
 

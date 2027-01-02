@@ -377,7 +377,9 @@ Things to know:
 - **Scheduled tasks** (`## Cron Jobs` in a group's `config.md`) run in the session their group belongs to, once: with two sessions of that name, in one of them. If no session of that name is running at that minute, the task does not run and is not made up later. Without routing they run in the primary's session, as before.
 - **`/new`** goes to the session the chat belongs to, the same way.
 - **The server's own notices** ("connected", a pairing code, a change of role) are about no chat and reach the session they are sent to whatever its name.
-- **A session on a version without routing** attaches without a name, so it gets the unrouted chats only.
+- **A session on a version without routing** attaches without a name, so it gets the unrouted chats only. The other way round is not covered: if the session that holds the connection runs a version without routing, nothing is restricted. After an update, restart every session.
+- **A session started while `routes.json` is broken** hears nothing until the file is fixed, but its tools still work in its chats through the session that holds the connection, which kept the last readable version.
+- **One direct chat listed twice** under two of its ids, for two sessions, belongs to both. List a chat once.
 - **Still shared by every session:** the list of routes, the number of allowed contacts and the pending pairing codes in `status`, the count of chats with messages too old to list in `catch_up`, and the open-task list (`tasks.md`).
 - **What the server sends by itself** is not a session's and is not restricted: permission prompts, the automatic ack reaction, read receipts, "typing…". Those still happen for a chat whose session is not running.
 - **Not a security wall.** Every session on the machine runs as the same user and can read the same files. Routing keeps sessions from answering in each other's chats; it does not hide one chat's log from a session that goes looking in the files.

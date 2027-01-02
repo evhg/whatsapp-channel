@@ -1253,6 +1253,10 @@ async function becomePrimary(): Promise<void> {
   diagFileEnabled = true;
   writeRoleFile("primary");
   ipcRelay = null;
+  // What the primary before this one learned (see rereadLidMap).
+  try {
+    rereadLidMap();
+  } catch {}
   // Primary-only background work, started once on becoming primary and never
   // stopped: there is no primary → secondary transition to stop them for.
   if (!STATIC) setInterval(checkApprovals, 5000).unref();
@@ -1548,11 +1552,20 @@ try {
   lidMap = JSON.parse(readFileSync(LID_MAP_FILE, "utf8"));
 } catch {}
 
-// For routing only (lib/session-routes.ts). The primary is the one writer
-// of lid-map.json and holds it in memory; a secondary read it once, at
-// start, so a mapping the primary learned since is unknown to it, and a
-// routed direct chat arriving under its @lid id would match no route there
-// and reach no session. Reads the file again when it changed.
+// The primary is the one writer of lid-map.json and holds it in memory; a
+// secondary read it once, at start, so a mapping the primary learned since
+// is unknown to it. Two places read the file again, and only these two:
+// routing on a secondary (freshLidMap), or a routed direct chat arriving
+// under its @lid id would match no route there and reach no session; and a
+// secondary that becomes the primary (becomePrimary), or it would route,
+// and write the file, from what it knew at its own start.
+// Keeps the map it has unless the file holds an object: a hand edit that
+// left `null` or a list there must not take the server down.
+function rereadLidMap(): void {
+  const read: unknown = JSON.parse(readFileSync(LID_MAP_FILE, "utf8"));
+  if (typeof read === "object" && read !== null && !Array.isArray(read))
+    lidMap = read as Record<string, string>;
+}
 let lidMapStamp = "";
 function freshLidMap(jid: string): void {
   if (isPrimary || !isLidUser(jid)) return;
@@ -1560,7 +1573,7 @@ function freshLidMap(jid: string): void {
     const st = statSync(LID_MAP_FILE);
     const stamp = `${st.mtimeMs}:${st.size}:${st.ino}`;
     if (stamp === lidMapStamp) return;
-    lidMap = JSON.parse(readFileSync(LID_MAP_FILE, "utf8"));
+    rereadLidMap();
     lidMapStamp = stamp;
   } catch {}
 }
