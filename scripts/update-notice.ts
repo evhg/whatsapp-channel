@@ -59,6 +59,16 @@ if (!isStaticMode()) {
     // Fork versions are "<the original's version they are based on>-evhg.<n>"
     // (docs/fork/HANDOFF.md, section 11).
     {
+      version: "0.34.3-evhg.4",
+      notes: [
+        "WHATSAPP_REPLY_PREFIX prefixes every outgoing assistant text and captionable file (default off).",
+        "WHATSAPP_REPLY_ADDRESSES=1 counts a reply to the assistant as addressing it (default off).",
+        "WHATSAPP_TAG_ADDRESSES=0 stops @-tags of your account from waking the assistant (default on).",
+        "WHATSAPP_OWNER_ALWAYS=1 lets your own group messages skip mention rules with OWNER_MESSAGES=1.",
+        "WHATSAPP_ROLES=1 adds a server-set role (owner/member/unknown) to person messages (default off).",
+      ],
+    },
+    {
       version: "0.34.3-evhg.3",
       notes: [
         "WHATSAPP_SESSION plus routes.json give each chat to one session; nothing changes without them.",
